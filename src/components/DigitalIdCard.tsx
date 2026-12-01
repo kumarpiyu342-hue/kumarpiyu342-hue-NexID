@@ -286,7 +286,11 @@ export function DigitalIdCard({
                     isLightCard ? 'text-slate-600' : 'text-slate-300'
                   }`}
                 >
-                  {profile.eventName ? profile.eventName : categoryLabel}
+                  {profile.eventName
+                    ? profile.eventName
+                    : profile.familyName
+                      ? `${profile.familyName}${profile.familyRelation ? ` · ${profile.familyRelation}` : ''}`
+                      : categoryLabel}
                 </span>
               </div>
             </div>
@@ -419,7 +423,9 @@ export function DigitalIdCard({
                 }`}
               >
                 {isSaved
-                  ? 'Scan QR or tap via NFC to open this digital profile on mobile.'
+                  ? profile.familyId && profile.familyName
+                    ? `Scan QR to view this profile & all linked ${profile.familyName} family cards.`
+                    : 'Scan QR or tap via NFC to open this digital profile on mobile.'
                   : 'Save the form to mint your permanent Firestore ID and live link.'}
               </p>
             </div>

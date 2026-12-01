@@ -9,11 +9,19 @@ import {
   Palette,
   Sparkles,
   Upload,
+  Users,
 } from 'lucide-react';
-import type { CardCategory, CardTheme, ProfileFormValues } from '../types/profile';
+import type {
+  CardCategory,
+  CardTheme,
+  FamilyRecord,
+  ProfileFormValues,
+} from '../types/profile';
 import {
   CARD_CATEGORY_META,
   CUSTOM_ACCENT_PRESETS,
+  FAMILY_LIMITS,
+  FAMILY_RELATIONS,
   PROFILE_LIMITS,
   VALID_CARD_CATEGORIES,
 } from '../lib/validation';
@@ -50,6 +58,8 @@ interface ProfileFormProps {
   isSignedIn: boolean;
   disabledSubmit?: boolean;
   submitButtonText?: string;
+  families?: FamilyRecord[];
+  onNavigateToFamily?: () => void;
   onChange: (next: ProfileFormValues) => void;
   onSubmit: () => void;
   onCancelEdit?: () => void;
@@ -75,6 +85,8 @@ export function ProfileForm({
   isSignedIn,
   disabledSubmit = false,
   submitButtonText,
+  families = [],
+  onNavigateToFamily,
   onChange,
   onSubmit,
   onCancelEdit,
@@ -492,6 +504,116 @@ export function ProfileForm({
             {errors.pinCode && (
               <p className="text-xs text-rose-600">{errors.pinCode}</p>
             )}
+          </div>
+        )}
+      </div>
+
+      {/* Ayushman-style Family / Household Link */}
+      <div className="border-t border-slate-200 pt-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="space-y-0.5">
+            <span className="inline-flex items-center gap-2 text-sm font-medium text-slate-800">
+              <Users className="w-4 h-4 text-cyan-600 shrink-0" />
+              <span>Family / Household Link (Optional)</span>
+            </span>
+            <p className="text-xs text-slate-500">
+              Link members to one household so scanning any member&apos;s QR reveals all family Nex Cards.
+            </p>
+          </div>
+          {onNavigateToFamily && (
+            <button
+              type="button"
+              onClick={onNavigateToFamily}
+              className="text-xs font-medium text-cyan-700 hover:text-cyan-800 underline underline-offset-4 whitespace-nowrap cursor-pointer"
+            >
+              Manage Households
+            </button>
+          )}
+        </div>
+
+        {families.length === 0 ? (
+          <div className="rounded-2xl bg-slate-50 border border-slate-200 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <p className="text-xs text-slate-600">
+              {isSignedIn
+                ? 'No family households created yet. Create a household first to link member cards.'
+                : 'Sign in and create a family household in the Family tab to group member cards.'}
+            </p>
+            {onNavigateToFamily && (
+              <button
+                type="button"
+                onClick={onNavigateToFamily}
+                className="min-h-[36px] px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-xs font-medium text-slate-800 hover:bg-slate-100 transition-colors whitespace-nowrap cursor-pointer"
+              >
+                Create Family Group
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 rounded-2xl bg-slate-50 border border-slate-200 p-4">
+            <div className="space-y-1.5">
+              <label htmlFor="familySelect" className="block text-xs font-medium text-slate-700">
+                Household Group
+              </label>
+              <select
+                id="familySelect"
+                value={values.familyId || ''}
+                onChange={(e) => {
+                  const nextFamilyId = e.target.value;
+                  if (!nextFamilyId) {
+                    onChange({
+                      ...values,
+                      familyId: undefined,
+                      familyName: undefined,
+                      familyRelation: undefined,
+                    });
+                    return;
+                  }
+                  const chosen = families.find((f) => f.familyId === nextFamilyId);
+                  onChange({
+                    ...values,
+                    familyId: nextFamilyId,
+                    familyName: chosen?.familyName || '',
+                    familyRelation: values.familyRelation || 'Member',
+                  });
+                }}
+                className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-white border border-slate-200 text-sm text-slate-900 focus:outline-none focus:border-cyan-600"
+              >
+                <option value="">Individual Card (No Family Link)</option>
+                {families.map((fam) => {
+                  const alreadyIn = editingProfileId
+                    ? fam.memberProfileIds.includes(editingProfileId)
+                    : false;
+                  const isFull =
+                    fam.memberProfileIds.length >= FAMILY_LIMITS.maxMembers && !alreadyIn;
+                  return (
+                    <option key={fam.familyId} value={fam.familyId} disabled={isFull}>
+                      {fam.familyName} ({fam.familyId} · {fam.memberProfileIds.length}/{FAMILY_LIMITS.maxMembers}
+                      {isFull ? ' Full' : ''})
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="familyRelationSelect" className="block text-xs font-medium text-slate-700">
+                Relation in Family
+              </label>
+              <select
+                id="familyRelationSelect"
+                disabled={!values.familyId}
+                value={values.familyId ? values.familyRelation || 'Member' : ''}
+                onChange={(e) => updateField('familyRelation', e.target.value)}
+                className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-white border border-slate-200 text-sm text-slate-900 disabled:opacity-50 disabled:bg-slate-100 focus:outline-none focus:border-cyan-600"
+              >
+                {!values.familyId && <option value="">Select a household first</option>}
+                {FAMILY_RELATIONS.map((rel) => (
+                  <option key={rel} value={rel}>
+                    {rel}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
         )}
       </div>

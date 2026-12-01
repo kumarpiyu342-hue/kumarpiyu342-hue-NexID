@@ -12,7 +12,11 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { LogIn, LogOut } from 'lucide-react';
-import type { ProfileFormValues, ProfileRecord } from './types/profile';
+import type {
+  FamilyRecord,
+  ProfileFormValues,
+  ProfileRecord,
+} from './types/profile';
 import {
   auth,
   db,
@@ -28,6 +32,7 @@ import {
 } from './lib/security';
 import {
   CARD_CATEGORY_META,
+  FAMILY_LIMITS,
   generateCandidateProfileId,
   isValidPinCode,
   isValidProfileId,
@@ -68,27 +73,104 @@ const INITIAL_FORM_VALUES: ProfileFormValues = {
 
 function readRouteState(): {
   route: AppRoute;
+  eventsTab: 'events' | 'families';
   publicId: string | null;
+  publicFamilyId: string | null;
   eventId: string | null;
 } {
   if (typeof window === 'undefined') {
-    return { route: 'studio', publicId: null, eventId: null };
+    return {
+      route: 'studio',
+      eventsTab: 'events',
+      publicId: null,
+      publicFamilyId: null,
+      eventId: null,
+    };
   }
   const params = new URLSearchParams(window.location.search);
   const rawId = params.get('id');
   if (rawId && rawId.trim()) {
-    return { route: 'studio', publicId: rawId.trim(), eventId: null };
+    return {
+      route: 'studio',
+      eventsTab: 'events',
+      publicId: rawId.trim(),
+      publicFamilyId: null,
+      eventId: null,
+    };
+  }
+  const rawFamily = params.get('family');
+  if (rawFamily && rawFamily.trim()) {
+    return {
+      route: 'studio',
+      eventsTab: 'events',
+      publicId: null,
+      publicFamilyId: rawFamily.trim(),
+      eventId: null,
+    };
   }
   const rawEvent = params.get('event');
   if (rawEvent && rawEvent.trim()) {
-    return { route: 'studio', publicId: null, eventId: rawEvent.trim() };
+    return {
+      route: 'studio',
+      eventsTab: 'events',
+      publicId: null,
+      publicFamilyId: null,
+      eventId: rawEvent.trim(),
+    };
   }
   const path = window.location.pathname.toLowerCase();
-  if (path === '/events') return { route: 'events', publicId: null, eventId: null };
-  if (path === '/dashboard') return { route: 'dashboard', publicId: null, eventId: null };
-  if (path === '/login') return { route: 'login', publicId: null, eventId: null };
-  if (path === '/lookup') return { route: 'lookup', publicId: null, eventId: null };
-  return { route: 'studio', publicId: null, eventId: null };
+  if (path === '/family') {
+    return {
+      route: 'events',
+      eventsTab: 'families',
+      publicId: null,
+      publicFamilyId: null,
+      eventId: null,
+    };
+  }
+  if (path === '/events') {
+    return {
+      route: 'events',
+      eventsTab: 'events',
+      publicId: null,
+      publicFamilyId: null,
+      eventId: null,
+    };
+  }
+  if (path === '/dashboard') {
+    return {
+      route: 'dashboard',
+      eventsTab: 'events',
+      publicId: null,
+      publicFamilyId: null,
+      eventId: null,
+    };
+  }
+  if (path === '/login') {
+    return {
+      route: 'login',
+      eventsTab: 'events',
+      publicId: null,
+      publicFamilyId: null,
+      eventId: null,
+    };
+  }
+  if (path === '/lookup') {
+    return {
+      route: 'lookup',
+      eventsTab: 'events',
+      publicId: null,
+      publicFamilyId: null,
+      eventId: null,
+    };
+  }
+  return {
+    route: 'studio',
+    eventsTab: 'events',
+    publicId: null,
+    publicFamilyId: null,
+    eventId: null,
+  };
 }
 
 function NexIdWorkspace() {
@@ -96,17 +178,26 @@ function NexIdWorkspace() {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [activeRoute, setActiveRoute] = useState<AppRoute>(initial.route);
+  const [eventsTab, setEventsTab] = useState<'events' | 'families'>(initial.eventsTab);
   const [publicId, setPublicId] = useState<string | null>(initial.publicId);
+  const [publicFamilyId, setPublicFamilyId] = useState<string | null>(
+    initial.publicFamilyId
+  );
   const [activeEventId, setActiveEventId] = useState<string | null>(initial.eventId);
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [pendingAuthAction, setPendingAuthAction] = useState<(() => Promise<void>) | null>(null);
 
   const [userCards, setUserCards] = useState<ProfileRecord[]>([]);
+  const [families, setFamilies] = useState<FamilyRecord[]>([]);
+  const [familiesLoading, setFamiliesLoading] = useState(false);
   const [formValues, setFormValues] = useState<ProfileFormValues>(INITIAL_FORM_VALUES);
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
   const [editingDocId, setEditingDocId] = useState<string | null>(null);
   const [editingHasExistingPin, setEditingHasExistingPin] = useState(false);
   const [editingPinSalt, setEditingPinSalt] = useState<string | undefined>(undefined);
+  const [editingPrevFamilyId, setEditingPrevFamilyId] = useState<string | undefined>(
+    undefined
+  );
   const [savedProfileId, setSavedProfileId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -157,6 +248,9 @@ function NexIdWorkspace() {
             eventId: data.eventId,
             eventName: data.eventName,
             eventOwnerId: data.eventOwnerId,
+            familyId: data.familyId,
+            familyName: data.familyName,
+            familyRelation: data.familyRelation,
             scanCount: typeof data.scanCount === 'number' ? data.scanCount : 0,
             createdAt: data.createdAt ?? null,
             updatedAt: data.updatedAt ?? null,
@@ -173,11 +267,55 @@ function NexIdWorkspace() {
     return () => unsubscribe();
   }, [user]);
 
+  // Subscribe to current user's Family households
+  useEffect(() => {
+    if (!user) {
+      setFamilies([]);
+      setFamiliesLoading(false);
+      return;
+    }
+
+    setFamiliesLoading(true);
+    const fq = query(collection(db, 'families'), where('ownerId', '==', user.uid));
+    const unsubscribe = onSnapshot(
+      fq,
+      (snapshot) => {
+        const list: FamilyRecord[] = snapshot.docs.map((snap) => {
+          const data = snap.data() as Partial<FamilyRecord>;
+          return {
+            docId: snap.id,
+            familyId: data.familyId || snap.id,
+            ownerId: data.ownerId || user.uid,
+            familyName: data.familyName || '',
+            headName: data.headName || '',
+            city: data.city || '',
+            memberProfileIds: Array.isArray(data.memberProfileIds)
+              ? data.memberProfileIds
+              : [],
+            createdAt: data.createdAt ?? null,
+            updatedAt: data.updatedAt ?? null,
+          };
+        });
+        list.sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+        setFamilies(list);
+        setFamiliesLoading(false);
+      },
+      (error) => {
+        setFamiliesLoading(false);
+        handleFirestoreError(error, OperationType.LIST, 'families');
+      }
+    );
+
+    return () => unsubscribe();
+  }, [user]);
+
   useEffect(() => {
     const handlePopState = () => {
       const next = readRouteState();
       setActiveRoute(next.route);
+      setEventsTab(next.eventsTab);
       setPublicId(next.publicId);
+      setPublicFamilyId(next.publicFamilyId);
       setActiveEventId(next.eventId);
     };
     window.addEventListener('popstate', handlePopState);
@@ -188,7 +326,17 @@ function NexIdWorkspace() {
     const nextUrl = `/?id=${encodeURIComponent(profileId)}`;
     window.history.pushState({}, '', nextUrl);
     setActiveEventId(null);
+    setPublicFamilyId(null);
     setPublicId(profileId);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
+  const navigateToPublicFamily = useCallback((familyId: string) => {
+    const nextUrl = `/?family=${encodeURIComponent(familyId)}`;
+    window.history.pushState({}, '', nextUrl);
+    setActiveEventId(null);
+    setPublicId(null);
+    setPublicFamilyId(familyId);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
@@ -196,27 +344,35 @@ function NexIdWorkspace() {
     const nextUrl = `/?event=${encodeURIComponent(eventId)}`;
     window.history.pushState({}, '', nextUrl);
     setPublicId(null);
+    setPublicFamilyId(null);
     setActiveEventId(eventId);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
-  const navigateToRoute = useCallback((route: AppRoute) => {
-    const targetPath =
-      route === 'events'
-        ? '/events'
-        : route === 'dashboard'
-          ? '/dashboard'
-          : route === 'login'
-            ? '/login'
-            : route === 'lookup'
-              ? '/lookup'
-              : '/';
-    window.history.pushState({}, '', targetPath);
-    setPublicId(null);
-    setActiveEventId(null);
-    setActiveRoute(route);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  }, []);
+  const navigateToRoute = useCallback(
+    (route: AppRoute, targetEventsTab: 'events' | 'families' = 'events') => {
+      const targetPath =
+        route === 'events'
+          ? '/events'
+          : route === 'dashboard'
+            ? '/dashboard'
+            : route === 'login'
+              ? '/login'
+              : route === 'lookup'
+                ? '/lookup'
+                : '/';
+      window.history.pushState({}, '', targetPath);
+      setPublicId(null);
+      setPublicFamilyId(null);
+      setActiveEventId(null);
+      if (route === 'events') {
+        setEventsTab(targetEventsTab);
+      }
+      setActiveRoute(route);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    []
+  );
 
   const handleSignOut = async () => {
     await signOut(auth);
@@ -330,17 +486,67 @@ function NexIdWorkspace() {
           setEditingHasExistingPin(false);
         }
 
+        const targetFamily = clean.familyId
+          ? families.find((f) => f.familyId === clean.familyId)
+          : undefined;
+
+        if (clean.familyId && targetFamily) {
+          const alreadyMember = targetFamily.memberProfileIds.includes(targetId);
+          if (
+            !alreadyMember &&
+            targetFamily.memberProfileIds.length >= FAMILY_LIMITS.maxMembers
+          ) {
+            throw new Error(
+              `Family ${targetFamily.familyName} already has the maximum ${FAMILY_LIMITS.maxMembers} members.`
+            );
+          }
+          updatePayload.familyId = targetFamily.familyId;
+          updatePayload.familyName = targetFamily.familyName;
+          updatePayload.familyRelation = clean.familyRelation || 'Member';
+
+          if (!alreadyMember) {
+            batch.update(doc(db, 'families', targetFamily.familyId), {
+              memberProfileIds: [...targetFamily.memberProfileIds, targetId],
+              updatedAt: serverTimestamp(),
+            });
+          }
+        } else {
+          updatePayload.familyId = deleteField();
+          updatePayload.familyName = deleteField();
+          updatePayload.familyRelation = deleteField();
+        }
+
+        if (
+          editingPrevFamilyId &&
+          editingPrevFamilyId !== (targetFamily?.familyId ?? undefined)
+        ) {
+          const prevFam = families.find((f) => f.familyId === editingPrevFamilyId);
+          if (prevFam) {
+            batch.update(doc(db, 'families', prevFam.familyId), {
+              memberProfileIds: prevFam.memberProfileIds.filter(
+                (id) => id !== targetId
+              ),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+
         batch.update(profileRef, updatePayload);
         await batch.commit();
 
+        setEditingPrevFamilyId(targetFamily?.familyId);
         setSavedProfileId(targetId);
         setFormValues((prev) => ({ ...prev, pinCode: '' }));
-        setSaveBanner(`Updated digital ID card ${targetId}.`);
+        setSaveBanner(`Updated Nex Card ${targetId}.`);
       } catch (error) {
         handleFirestoreError(error, OperationType.UPDATE, path);
       }
     } else {
       try {
+        const targetFamily = clean.familyId
+          ? families.find((f) => f.familyId === clean.familyId)
+          : undefined;
+
         const createPayload: Record<string, unknown> = {
           profileId: targetId,
           ownerId: currentUser.uid,
@@ -356,6 +562,24 @@ function NexIdWorkspace() {
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         };
+
+        if (targetFamily) {
+          if (targetFamily.memberProfileIds.length >= FAMILY_LIMITS.maxMembers) {
+            throw new Error(
+              `Family ${targetFamily.familyName} already has the maximum ${FAMILY_LIMITS.maxMembers} members.`
+            );
+          }
+          createPayload.familyId = targetFamily.familyId;
+          createPayload.familyName = targetFamily.familyName;
+          createPayload.familyRelation = clean.familyRelation || 'Member';
+
+          if (!targetFamily.memberProfileIds.includes(targetId)) {
+            batch.update(doc(db, 'families', targetFamily.familyId), {
+              memberProfileIds: [...targetFamily.memberProfileIds, targetId],
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
 
         if (clean.isPinProtected) {
           const pinSalt = generatePinSalt();
@@ -397,10 +621,11 @@ function NexIdWorkspace() {
 
         await batch.commit();
 
+        setEditingPrevFamilyId(targetFamily?.familyId);
         setSavedProfileId(targetId);
         setEditingDocId(targetId);
         setFormValues((prev) => ({ ...prev, pinCode: '' }));
-        setSaveBanner(`Generated unique ID ${targetId} and saved to Firestore.`);
+        setSaveBanner(`Generated Nex Card ${targetId} and saved to Firestore.`);
       } catch (error) {
         handleFirestoreError(error, OperationType.CREATE, path);
       }
@@ -473,11 +698,31 @@ function NexIdWorkspace() {
     setEditingDocId(null);
     setEditingHasExistingPin(false);
     setEditingPinSalt(undefined);
+    setEditingPrevFamilyId(undefined);
     setSavedProfileId(null);
     setFormErrors({});
     setSubmitError(null);
     setSaveBanner(null);
     setFormValues(INITIAL_FORM_VALUES);
+    navigateToRoute('studio');
+  };
+
+  const handleCreateFamilyMemberCard = (family: FamilyRecord) => {
+    setEditingDocId(null);
+    setEditingHasExistingPin(false);
+    setEditingPinSalt(undefined);
+    setEditingPrevFamilyId(undefined);
+    setSavedProfileId(null);
+    setFormErrors({});
+    setSubmitError(null);
+    setSaveBanner(null);
+    setFormValues({
+      ...INITIAL_FORM_VALUES,
+      familyId: family.familyId,
+      familyName: family.familyName,
+      familyRelation:
+        family.memberProfileIds.length === 0 ? 'Head of Family' : 'Member',
+    });
     navigateToRoute('studio');
   };
 
@@ -511,6 +756,7 @@ function NexIdWorkspace() {
     setEditingDocId(targetDocId);
     setEditingHasExistingPin(Boolean(record.isPinProtected));
     setEditingPinSalt(record.pinSalt);
+    setEditingPrevFamilyId(record.familyId);
     setSavedProfileId(targetDocId);
     setFormErrors({});
     setSubmitError(null);
@@ -536,6 +782,9 @@ function NexIdWorkspace() {
       eventId: record.eventId,
       eventName: record.eventName,
       eventOwnerId: record.eventOwnerId,
+      familyId: record.familyId,
+      familyName: record.familyName,
+      familyRelation: record.familyRelation,
     });
     navigateToRoute('studio');
   };
@@ -566,7 +815,7 @@ function NexIdWorkspace() {
               type="button"
               onClick={() => navigateToRoute('studio')}
               className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors cursor-pointer ${
-                !publicId && !activeEventId && activeRoute === 'studio'
+                !publicId && !publicFamilyId && !activeEventId && activeRoute === 'studio'
                   ? 'border-cyan-600 text-slate-900'
                   : 'border-transparent text-slate-500 hover:text-slate-900'
               }`}
@@ -575,9 +824,11 @@ function NexIdWorkspace() {
             </button>
             <button
               type="button"
-              onClick={() => navigateToRoute('events')}
+              onClick={() => navigateToRoute('events', 'events')}
               className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors cursor-pointer ${
-                activeEventId || (!publicId && activeRoute === 'events')
+                activeEventId ||
+                publicFamilyId ||
+                (!publicId && activeRoute === 'events')
                   ? 'border-cyan-600 text-slate-900'
                   : 'border-transparent text-slate-500 hover:text-slate-900'
               }`}
@@ -588,7 +839,7 @@ function NexIdWorkspace() {
               type="button"
               onClick={() => navigateToRoute('dashboard')}
               className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors cursor-pointer ${
-                !publicId && !activeEventId && activeRoute === 'dashboard'
+                !publicId && !publicFamilyId && !activeEventId && activeRoute === 'dashboard'
                   ? 'border-cyan-600 text-slate-900'
                   : 'border-transparent text-slate-500 hover:text-slate-900'
               }`}
@@ -599,7 +850,7 @@ function NexIdWorkspace() {
               type="button"
               onClick={() => navigateToRoute('lookup')}
               className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors cursor-pointer ${
-                !publicId && !activeEventId && activeRoute === 'lookup'
+                !publicId && !publicFamilyId && !activeEventId && activeRoute === 'lookup'
                   ? 'border-cyan-600 text-slate-900'
                   : 'border-transparent text-slate-500 hover:text-slate-900'
               }`}
@@ -639,20 +890,23 @@ function NexIdWorkspace() {
 
       {/* Main Viewport */}
       <main className="flex-1">
-        {publicId ? (
+        {publicId || publicFamilyId ? (
           <PublicProfileView
             profileId={publicId}
+            familyId={publicFamilyId}
             onBackToStudio={() => navigateToRoute('studio')}
           />
         ) : activeEventId ? (
           <EventGeneratorView
             eventId={activeEventId}
             user={user}
+            families={families}
             onRequireAuth={(callback) => {
               setPendingAuthAction(() => callback);
               setShowAuthModal(true);
             }}
             onOpenPublicProfile={navigateToPublicProfile}
+            onOpenFamilyPublic={navigateToPublicFamily}
             onBackToStudio={() => navigateToRoute('studio')}
           />
         ) : activeRoute === 'login' ? (
@@ -661,13 +915,19 @@ function NexIdWorkspace() {
           <ProtectedRoute
             user={user}
             authReady={authReady}
-            onAuthenticated={() => navigateToRoute('events')}
+            onAuthenticated={() => navigateToRoute('events', eventsTab)}
           >
             {user && (
               <EventManagerView
                 user={user}
+                userCards={userCards}
+                families={families}
+                familiesLoading={familiesLoading}
+                initialTab={eventsTab}
                 onOpenEventGenerator={navigateToEventGenerator}
                 onOpenPublicProfile={navigateToPublicProfile}
+                onOpenFamilyPublic={navigateToPublicFamily}
+                onCreateMemberCard={handleCreateFamilyMemberCard}
               />
             )}
           </ProtectedRoute>
@@ -687,7 +947,10 @@ function NexIdWorkspace() {
             )}
           </ProtectedRoute>
         ) : activeRoute === 'lookup' ? (
-          <LookupView onOpenProfile={navigateToPublicProfile} />
+          <LookupView
+            onOpenProfile={navigateToPublicProfile}
+            onOpenFamily={navigateToPublicFamily}
+          />
         ) : (
           <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 sm:py-10 space-y-8">
             <section className="max-w-2xl space-y-2.5">
@@ -770,6 +1033,8 @@ function NexIdWorkspace() {
                   submitting={submitting}
                   submitError={submitError}
                   isSignedIn={Boolean(user)}
+                  families={families}
+                  onNavigateToFamily={() => navigateToRoute('events', 'families')}
                   onChange={setFormValues}
                   onSubmit={handleSubmitProfile}
                   onCancelEdit={handleStartNewCard}

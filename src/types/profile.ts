@@ -9,6 +9,17 @@ export type EventCategory =
   | 'conference'
   | 'custom';
 
+export type FamilyRelation =
+  | 'Head of Family'
+  | 'Spouse'
+  | 'Father'
+  | 'Mother'
+  | 'Son'
+  | 'Daughter'
+  | 'Brother'
+  | 'Sister'
+  | 'Member';
+
 export interface ProfileFormValues {
   fullName: string;
   role: string;
@@ -30,6 +41,9 @@ export interface ProfileFormValues {
   eventId?: string;
   eventName?: string;
   eventOwnerId?: string;
+  familyId?: string;
+  familyName?: string;
+  familyRelation?: string;
 }
 
 export interface ProfileRecord extends Omit<ProfileFormValues, 'pinCode'> {
@@ -76,6 +90,21 @@ export interface EventRecord extends EventFormValues {
   ownerId: string;
   generatedCount: number;
   lastIssuedProfileId?: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface FamilyFormValues {
+  familyName: string;
+  headName: string;
+  city: string;
+}
+
+export interface FamilyRecord extends FamilyFormValues {
+  docId: string;
+  familyId: string;
+  ownerId: string;
+  memberProfileIds: string[];
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }

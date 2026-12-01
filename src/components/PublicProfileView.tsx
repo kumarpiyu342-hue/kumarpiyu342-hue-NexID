@@ -8,24 +8,33 @@ import {
   ExternalLink,
   Github,
   Globe,
+  LayoutGrid,
   Linkedin,
   Loader2,
   Lock,
   Mail,
+  MapPin,
   MessageCircle,
   Phone,
   Radio,
   Share2,
   ShieldCheck,
   UserPlus,
+  Users,
 } from 'lucide-react';
-import type { ProfileRecord } from '../types/profile';
+import type {
+  FamilyRecord,
+  ProfileRecord,
+  ProtectedVaultPayload,
+} from '../types/profile';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { downloadVCard } from '../lib/imageOptimizer';
 import { verifyVisitorPinAndUnlock } from '../lib/security';
 import {
   CARD_CATEGORY_META,
+  getFamilyUrl,
   getPublicProfileUrl,
+  isValidFamilyId,
   isValidPinCode,
   isValidProfileId,
   normalizeExternalUrl,
@@ -35,21 +44,63 @@ import { DigitalIdCard } from './DigitalIdCard';
 import { NfcShareModal } from './NfcShareModal';
 
 interface PublicProfileViewProps {
-  profileId: string;
+  profileId?: string | null;
+  familyId?: string | null;
   onBackToStudio: () => void;
+}
+
+function mapDocToProfile(id: string, data: Partial<ProfileRecord>): ProfileRecord {
+  const isLocked = Boolean(data.isPinProtected && data.pinSalt);
+  return {
+    docId: id,
+    profileId: data.profileId || id,
+    ownerId: data.ownerId || '',
+    fullName: data.fullName || '',
+    role: data.role || '',
+    cardCategory: data.cardCategory || 'developer',
+    bio: data.bio || '',
+    phone: data.phone || '',
+    avatarUrl: data.avatarUrl || '',
+    email: data.email || '',
+    website: data.website || '',
+    github: data.github || '',
+    linkedin: data.linkedin || '',
+    twitter: data.twitter || '',
+    cardTheme: data.cardTheme || 'obsidian',
+    customAccentHex: data.customAccentHex || '#22C55E',
+    customGradientToHex: data.customGradientToHex || '#0D9488',
+    isPinProtected: isLocked,
+    pinSalt: data.pinSalt,
+    eventId: data.eventId,
+    eventName: data.eventName,
+    eventOwnerId: data.eventOwnerId,
+    familyId: data.familyId,
+    familyName: data.familyName,
+    familyRelation: data.familyRelation,
+    scanCount: typeof data.scanCount === 'number' ? data.scanCount : 0,
+    createdAt: data.createdAt ?? null,
+    updatedAt: data.updatedAt ?? null,
+  };
 }
 
 export function PublicProfileView({
   profileId,
+  familyId,
   onBackToStudio,
 }: PublicProfileViewProps) {
   const [profile, setProfile] = useState<ProfileRecord | null>(null);
+  const [family, setFamily] = useState<FamilyRecord | null>(null);
+  const [familyMembers, setFamilyMembers] = useState<ProfileRecord[]>([]);
+  const [loadingFamily, setLoadingFamily] = useState(false);
+  const [showAllFamilyCards, setShowAllFamilyCards] = useState(false);
+
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
   const [copied, setCopied] = useState(false);
   const [nfcOpen, setNfcOpen] = useState(false);
 
-  // PIN unlock state
+  // PIN unlock state + per-member vault cache
+  const [unlockedVaults, setUnlockedVaults] = useState<Record<string, ProtectedVaultPayload>>({});
   const [unlocked, setUnlocked] = useState(false);
   const [pinInput, setPinInput] = useState('');
   const [showPin, setShowPin] = useState(false);
@@ -58,114 +109,279 @@ export function PublicProfileView({
   const [failedAttempts, setFailedAttempts] = useState(0);
   const [lockoutUntil, setLockoutUntil] = useState<number>(0);
 
+  const trackUniqueScan = (targetProfileId: string) => {
+    const storageKey = `nexid_scanned_${targetProfileId}`;
+    let alreadyScanned = false;
+    try {
+      alreadyScanned = window.sessionStorage.getItem(storageKey) === '1';
+    } catch {
+      alreadyScanned = false;
+    }
+    if (alreadyScanned) return;
+
+    try {
+      window.sessionStorage.setItem(storageKey, '1');
+    } catch {
+      // Ignore restricted storage
+    }
+
+    updateDoc(doc(db, 'profiles', targetProfileId), { scanCount: increment(1) })
+      .then(() => {
+        setProfile((prev) =>
+          prev && prev.profileId === targetProfileId
+            ? { ...prev, scanCount: (prev.scanCount ?? 0) + 1 }
+            : prev
+        );
+        setFamilyMembers((prev) =>
+          prev.map((m) =>
+            m.profileId === targetProfileId
+              ? { ...m, scanCount: (m.scanCount ?? 0) + 1 }
+              : m
+          )
+        );
+      })
+      .catch(() => {
+        // Silent background telemetry fail-safe
+      });
+  };
+
+  // Load initial profile OR initial family directory
   useEffect(() => {
     let cancelled = false;
 
-    async function loadProfileAndTrackScan() {
-      const normalizedId = profileId.trim().toUpperCase();
-      if (!isValidProfileId(normalizedId)) {
-        setNotFound(true);
-        setLoading(false);
-        return;
-      }
-
+    async function loadInitial() {
       setLoading(true);
       setNotFound(false);
+      setFamily(null);
+      setFamilyMembers([]);
+      setShowAllFamilyCards(false);
       setUnlocked(false);
       setPinInput('');
       setPinError(null);
       setFailedAttempts(0);
 
-      const path = `profiles/${normalizedId}`;
-      try {
-        const docRef = doc(db, 'profiles', normalizedId);
-        const snap = await getDoc(docRef);
-        if (cancelled) return;
-        if (!snap.exists()) {
+      if (profileId) {
+        const normalizedId = profileId.trim().toUpperCase();
+        if (!isValidProfileId(normalizedId)) {
           setNotFound(true);
-          setProfile(null);
+          setLoading(false);
           return;
         }
 
-        const data = snap.data() as Partial<ProfileRecord>;
-        const initialCount = typeof data.scanCount === 'number' ? data.scanCount : 0;
-        const isLocked = Boolean(data.isPinProtected && data.pinSalt);
-
-        const loaded: ProfileRecord = {
-          docId: snap.id,
-          profileId: data.profileId || snap.id,
-          ownerId: data.ownerId || '',
-          fullName: data.fullName || '',
-          role: data.role || '',
-          cardCategory: data.cardCategory || 'developer',
-          bio: data.bio || '',
-          phone: data.phone || '',
-          avatarUrl: data.avatarUrl || '',
-          email: data.email || '',
-          website: data.website || '',
-          github: data.github || '',
-          linkedin: data.linkedin || '',
-          twitter: data.twitter || '',
-          cardTheme: data.cardTheme || 'obsidian',
-          customAccentHex: data.customAccentHex || '#22C55E',
-          customGradientToHex: data.customGradientToHex || '#0D9488',
-          isPinProtected: isLocked,
-          pinSalt: data.pinSalt,
-          eventId: data.eventId,
-          eventName: data.eventName,
-          eventOwnerId: data.eventOwnerId,
-          scanCount: initialCount,
-          createdAt: data.createdAt ?? null,
-          updatedAt: data.updatedAt ?? null,
-        };
-
-        setProfile(loaded);
-        setUnlocked(!isLocked);
-
-        // Background unique scan tracking (+1 once per browser session)
-        const storageKey = `nexid_scanned_${normalizedId}`;
-        let alreadyScanned = false;
+        const path = `profiles/${normalizedId}`;
         try {
-          alreadyScanned = window.sessionStorage.getItem(storageKey) === '1';
-        } catch {
-          alreadyScanned = false;
-        }
-
-        if (!alreadyScanned) {
-          try {
-            window.sessionStorage.setItem(storageKey, '1');
-          } catch {
-            // Ignore restricted storage
+          const snap = await getDoc(doc(db, 'profiles', normalizedId));
+          if (cancelled) return;
+          if (!snap.exists()) {
+            setNotFound(true);
+            setProfile(null);
+            return;
           }
 
-          updateDoc(docRef, { scanCount: increment(1) })
-            .then(() => {
-              if (!cancelled) {
-                setProfile((prev) =>
-                  prev ? { ...prev, scanCount: (prev.scanCount ?? 0) + 1 } : prev
-                );
-              }
-            })
-            .catch(() => {
-              // Silent background telemetry fail-safe
-            });
+          const loaded = mapDocToProfile(snap.id, snap.data() as Partial<ProfileRecord>);
+          setProfile(loaded);
+          setUnlocked(!loaded.isPinProtected);
+          trackUniqueScan(normalizedId);
+        } catch (error) {
+          if (!cancelled) {
+            handleFirestoreError(error, OperationType.GET, path);
+          }
+        } finally {
+          if (!cancelled) setLoading(false);
         }
-      } catch (error) {
-        if (!cancelled) {
-          handleFirestoreError(error, OperationType.GET, path);
-        }
-      } finally {
-        if (!cancelled) {
-          setLoading(false);
-        }
+        return;
       }
+
+      if (familyId) {
+        const normalizedFamilyId = familyId.trim().toUpperCase();
+        if (!isValidFamilyId(normalizedFamilyId)) {
+          setNotFound(true);
+          setLoading(false);
+          return;
+        }
+
+        const famPath = `families/${normalizedFamilyId}`;
+        try {
+          const famSnap = await getDoc(doc(db, 'families', normalizedFamilyId));
+          if (cancelled) return;
+          if (!famSnap.exists()) {
+            setNotFound(true);
+            setProfile(null);
+            return;
+          }
+
+          const famData = famSnap.data() as Partial<FamilyRecord>;
+          const memberIds = Array.isArray(famData.memberProfileIds)
+            ? famData.memberProfileIds.filter((id) => isValidProfileId(id))
+            : [];
+          const loadedFamily: FamilyRecord = {
+            docId: famSnap.id,
+            familyId: famData.familyId || famSnap.id,
+            ownerId: famData.ownerId || '',
+            familyName: famData.familyName || 'Family Household',
+            headName: famData.headName || '',
+            city: famData.city || '',
+            memberProfileIds: memberIds,
+            createdAt: famData.createdAt ?? null,
+            updatedAt: famData.updatedAt ?? null,
+          };
+          setFamily(loadedFamily);
+
+          const memberSnaps = await Promise.all(
+            memberIds.map((mId) =>
+              getDoc(doc(db, 'profiles', mId)).catch(() => null)
+            )
+          );
+          if (cancelled) return;
+
+          const members: ProfileRecord[] = [];
+          for (const mSnap of memberSnaps) {
+            if (mSnap && mSnap.exists()) {
+              members.push(
+                mapDocToProfile(mSnap.id, mSnap.data() as Partial<ProfileRecord>)
+              );
+            }
+          }
+          setFamilyMembers(members);
+
+          // Prefer Head of Family or first member as active card
+          const primary =
+            members.find((m) => m.familyRelation === 'Head of Family') ??
+            members[0] ??
+            null;
+          setProfile(primary);
+          if (primary) {
+            setUnlocked(!primary.isPinProtected);
+            trackUniqueScan(primary.profileId);
+          } else {
+            setNotFound(false);
+          }
+        } catch (error) {
+          if (!cancelled) {
+            handleFirestoreError(error, OperationType.GET, famPath);
+          }
+        } finally {
+          if (!cancelled) setLoading(false);
+        }
+        return;
+      }
+
+      setNotFound(true);
+      setLoading(false);
     }
 
-    loadProfileAndTrackScan();
+    loadInitial();
     return () => {
       cancelled = true;
     };
-  }, [profileId]);
+  }, [profileId, familyId]);
+
+  // Whenever an unlocked member has a familyId and we haven't loaded that family yet, load all siblings
+  useEffect(() => {
+    const targetFamId = profile?.familyId;
+    if (!profile || !unlocked || !targetFamId || !isValidFamilyId(targetFamId)) {
+      return;
+    }
+    if (family && family.familyId === targetFamId) {
+      return;
+    }
+
+    let cancelled = false;
+    setLoadingFamily(true);
+
+    getDoc(doc(db, 'families', targetFamId))
+      .then(async (famSnap) => {
+        if (cancelled || !famSnap.exists()) return;
+        const famData = famSnap.data() as Partial<FamilyRecord>;
+        const memberIds = Array.isArray(famData.memberProfileIds)
+          ? famData.memberProfileIds.filter((id) => isValidProfileId(id))
+          : [];
+        const loadedFamily: FamilyRecord = {
+          docId: famSnap.id,
+          familyId: famData.familyId || famSnap.id,
+          ownerId: famData.ownerId || '',
+          familyName: famData.familyName || profile.familyName || 'Family Household',
+          headName: famData.headName || '',
+          city: famData.city || '',
+          memberProfileIds: memberIds,
+          createdAt: famData.createdAt ?? null,
+          updatedAt: famData.updatedAt ?? null,
+        };
+
+        const memberSnaps = await Promise.all(
+          memberIds.map((mId) =>
+            getDoc(doc(db, 'profiles', mId)).catch(() => null)
+          )
+        );
+        if (cancelled) return;
+
+        const members: ProfileRecord[] = [];
+        for (const mSnap of memberSnaps) {
+          if (mSnap && mSnap.exists()) {
+            const mapped = mapDocToProfile(
+              mSnap.id,
+              mSnap.data() as Partial<ProfileRecord>
+            );
+            const cachedVault = unlockedVaults[mapped.profileId];
+            if (mapped.isPinProtected && cachedVault) {
+              members.push({
+                ...mapped,
+                bio: cachedVault.bio,
+                phone: cachedVault.phone,
+                email: cachedVault.email || '',
+                website: cachedVault.website || '',
+                github: cachedVault.github || '',
+                linkedin: cachedVault.linkedin || '',
+                twitter: cachedVault.twitter || '',
+              });
+            } else {
+              members.push(mapped);
+            }
+          }
+        }
+
+        setFamily(loadedFamily);
+        setFamilyMembers(members);
+      })
+      .catch(() => {
+        // Non-blocking family load fallback
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingFamily(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [profile, unlocked, family, unlockedVaults]);
+
+  const handleSelectFamilyMember = (member: ProfileRecord) => {
+    const cachedVault = unlockedVaults[member.profileId];
+    const nextMember =
+      member.isPinProtected && cachedVault
+        ? {
+            ...member,
+            bio: cachedVault.bio,
+            phone: cachedVault.phone,
+            email: cachedVault.email || '',
+            website: cachedVault.website || '',
+            github: cachedVault.github || '',
+            linkedin: cachedVault.linkedin || '',
+            twitter: cachedVault.twitter || '',
+          }
+        : member;
+
+    setProfile(nextMember);
+    setPinInput('');
+    setPinError(null);
+    setFailedAttempts(0);
+    setUnlocked(!nextMember.isPinProtected || Boolean(cachedVault));
+    trackUniqueScan(member.profileId);
+
+    const nextUrl = `/?id=${encodeURIComponent(member.profileId)}`;
+    window.history.replaceState({}, '', nextUrl);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
   const handleUnlockPin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -204,10 +420,15 @@ export function PublicProfileView({
         return;
       }
 
-      setProfile((prev) =>
-        prev
+      setUnlockedVaults((prev) => ({
+        ...prev,
+        [profile.profileId]: vaultPayload,
+      }));
+
+      const mergeVault = (item: ProfileRecord): ProfileRecord =>
+        item.profileId === profile.profileId
           ? {
-              ...prev,
+              ...item,
               bio: vaultPayload.bio,
               phone: vaultPayload.phone,
               email: vaultPayload.email || '',
@@ -216,8 +437,10 @@ export function PublicProfileView({
               linkedin: vaultPayload.linkedin || '',
               twitter: vaultPayload.twitter || '',
             }
-          : prev
-      );
+          : item;
+
+      setProfile((prev) => (prev ? mergeVault(prev) : prev));
+      setFamilyMembers((prev) => prev.map(mergeVault));
       setUnlocked(true);
     } catch {
       setPinError('Could not verify PIN right now. Please try again.');
@@ -228,13 +451,19 @@ export function PublicProfileView({
 
   const handleCopyOrShare = async () => {
     if (!profile) return;
-    const url = getPublicProfileUrl(profile.profileId);
+    const url = family
+      ? getFamilyUrl(family.familyId)
+      : getPublicProfileUrl(profile.profileId);
 
     if (typeof navigator !== 'undefined' && navigator.share) {
       try {
         await navigator.share({
-          title: `${profile.fullName} — Digital Profile`,
-          text: `${profile.fullName} · ${profile.role}`,
+          title: family
+            ? `${family.familyName} — Nex Family Cards`
+            : `${profile.fullName} — Digital Profile`,
+          text: family
+            ? `${family.familyName} (${familyMembers.length} member cards)`
+            : `${profile.fullName} · ${profile.role}`,
           url,
         });
         return;
@@ -274,16 +503,18 @@ export function PublicProfileView({
     );
   }
 
-  if (notFound || !profile) {
+  if (notFound || (!profile && !family)) {
     return (
       <div className="max-w-xl mx-auto px-4 sm:px-6 py-16 text-center space-y-5">
         <div className="rounded-3xl bg-white border border-slate-200 shadow-sm p-8 space-y-4">
-          <p className="font-mono-code text-sm text-cyan-700">{profileId}</p>
+          <p className="font-mono-code text-sm text-cyan-700">
+            {profileId || familyId}
+          </p>
           <h1 className="font-display text-2xl font-bold text-slate-900">
-            Profile card not found
+            {familyId ? 'Family card directory not found' : 'Profile card not found'}
           </h1>
           <p className="text-sm text-slate-600 leading-relaxed">
-            No digital ID card exists for this identifier. Double-check the QR code link or create a new digital ID card.
+            No Nex Card exists for this identifier. Double-check the QR code link or create a new digital ID card.
           </p>
           <div className="pt-2">
             <button
@@ -292,7 +523,7 @@ export function PublicProfileView({
               className="min-h-[44px] px-5 py-2.5 rounded-xl bg-cyan-600 text-white font-semibold text-sm hover:bg-cyan-700 transition-colors inline-flex items-center gap-2 cursor-pointer"
             >
               <ArrowLeft className="w-4 h-4" />
-              Create Your Digital ID Card
+              Create Your Nex Card
             </button>
           </div>
         </div>
@@ -300,8 +531,40 @@ export function PublicProfileView({
     );
   }
 
+  if (!profile && family) {
+    return (
+      <div className="max-w-xl mx-auto px-4 sm:px-6 py-16 text-center space-y-5">
+        <div className="rounded-3xl bg-white border border-slate-200 shadow-sm p-8 space-y-4">
+          <p className="font-mono-code text-sm text-cyan-700">{family.familyId}</p>
+          <h1 className="font-display text-2xl font-bold text-slate-900">
+            {family.familyName}
+          </h1>
+          <p className="text-sm text-slate-600 leading-relaxed">
+            This family household has been created, but no member Nex Cards are linked yet.
+          </p>
+          <div className="pt-2">
+            <button
+              type="button"
+              onClick={onBackToStudio}
+              className="min-h-[44px] px-5 py-2.5 rounded-xl bg-cyan-600 text-white font-semibold text-sm hover:bg-cyan-700 transition-colors inline-flex items-center gap-2 cursor-pointer"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              Back to NexID Studio
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!profile) return null;
+
   // PIN-Locked Gate: Sensitive details stay isolated in protectedVault until unlocked
   if (profile.isPinProtected && !unlocked) {
+    const otherUnlockedSibling = familyMembers.find(
+      (m) => m.profileId !== profile.profileId && (!m.isPinProtected || unlockedVaults[m.profileId])
+    );
+
     return (
       <div className="max-w-md mx-auto px-4 sm:px-6 py-14">
         <div className="rounded-3xl bg-white border border-slate-200 shadow-lg p-7 sm:p-8 space-y-6">
@@ -312,6 +575,7 @@ export function PublicProfileView({
             <div className="min-w-0">
               <p className="font-mono-code text-xs text-cyan-700 font-medium">
                 {profile.profileId}
+                {profile.familyRelation ? ` · ${profile.familyRelation}` : ''}
               </p>
               <h1 className="font-display text-xl font-bold text-slate-900 truncate">
                 {profile.fullName}
@@ -325,7 +589,7 @@ export function PublicProfileView({
               Enter 4-Digit PIN to Unlock
             </h2>
             <p className="text-sm text-slate-600 leading-relaxed">
-              This digital card is PIN-protected. Enter the 4-digit passcode shared by the owner to view contact details and save vCard.
+              This Nex Card is PIN-protected. Enter the 4-digit passcode shared by the owner to view contact details and linked family cards.
             </p>
           </div>
 
@@ -376,13 +640,22 @@ export function PublicProfileView({
               ) : (
                 <>
                   <ShieldCheck className="w-4 h-4" />
-                  <span>Unlock Profile Card</span>
+                  <span>Unlock Nex Card</span>
                 </>
               )}
             </button>
           </form>
 
-          <div className="pt-2 border-t border-slate-200 text-center">
+          <div className="pt-2 border-t border-slate-200 flex flex-wrap items-center justify-center gap-4">
+            {otherUnlockedSibling && (
+              <button
+                type="button"
+                onClick={() => handleSelectFamilyMember(otherUnlockedSibling)}
+                className="text-xs font-medium text-cyan-700 hover:text-cyan-800 underline underline-offset-4 cursor-pointer"
+              >
+                Return to {family?.familyName || 'Family Roster'}
+              </button>
+            )}
             <button
               type="button"
               onClick={onBackToStudio}
@@ -440,12 +713,205 @@ export function PublicProfileView({
             ) : (
               <>
                 <Share2 className="w-4 h-4 text-cyan-600" />
-                <span>Share Profile</span>
+                <span>{family ? 'Share Family' : 'Share Profile'}</span>
               </>
             )}
           </button>
         </div>
       </div>
+
+      {/* Ayushman-Style Linked Family Card Directory */}
+      {(loadingFamily || (family && familyMembers.length > 0)) && (
+        <section
+          aria-label="Linked Family Cards"
+          className="rounded-3xl bg-white border border-slate-200 shadow-sm p-5 sm:p-6 space-y-5"
+        >
+          {loadingFamily && !family ? (
+            <div className="h-24 rounded-2xl bg-slate-100 animate-pulse" />
+          ) : (
+            family && (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-4">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-cyan-700">
+                        <Users className="w-3.5 h-3.5" />
+                        <span>Family Card Directory</span>
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono-code font-medium text-slate-700">
+                        {family.familyId}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="tabular-nums">
+                        {familyMembers.length}{' '}
+                        {familyMembers.length === 1 ? 'member' : 'members'}
+                      </span>
+                      {family.city && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="inline-flex items-center gap-1 text-slate-600">
+                            <MapPin className="w-3.5 h-3.5 text-slate-400" />
+                            {family.city}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                    <h2 className="font-display text-xl sm:text-2xl font-bold text-slate-900">
+                      {family.familyName}
+                      {family.headName && (
+                        <span className="text-sm font-normal text-slate-500 ml-2">
+                          · Head: {family.headName}
+                        </span>
+                      )}
+                    </h2>
+                  </div>
+
+                  {familyMembers.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAllFamilyCards((prev) => !prev)}
+                      className={`min-h-[40px] px-3.5 py-2 rounded-xl border text-xs font-medium inline-flex items-center gap-2 transition-colors whitespace-nowrap cursor-pointer ${
+                        showAllFamilyCards
+                          ? 'bg-slate-900 border-slate-900 text-white'
+                          : 'bg-slate-50 border-slate-200 text-slate-800 hover:bg-slate-100'
+                      }`}
+                    >
+                      <LayoutGrid className="w-3.5 h-3.5" />
+                      <span>
+                        {showAllFamilyCards
+                          ? 'Hide All Family Cards'
+                          : `View All ${familyMembers.length} Family Cards`}
+                      </span>
+                    </button>
+                  )}
+                </div>
+
+                {/* Member Selector Strip */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  {familyMembers.map((member) => {
+                    const isActive = member.profileId === profile.profileId;
+                    const memberUnlocked =
+                      !member.isPinProtected || Boolean(unlockedVaults[member.profileId]);
+                    return (
+                      <button
+                        key={member.profileId}
+                        type="button"
+                        onClick={() => handleSelectFamilyMember(member)}
+                        className={`p-3.5 rounded-2xl border text-left flex items-center gap-3 transition-colors cursor-pointer ${
+                          isActive
+                            ? 'bg-cyan-50 border-cyan-600 ring-1 ring-cyan-600/20'
+                            : 'bg-slate-50 border-slate-200 hover:bg-white hover:border-slate-300'
+                        }`}
+                      >
+                        <AvatarImage
+                          src={member.avatarUrl}
+                          alt={member.fullName}
+                          fullName={member.fullName}
+                          className="w-12 h-12 rounded-xl shrink-0"
+                        />
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="text-[11px] font-semibold text-cyan-700 truncate">
+                              {member.familyRelation || 'Member'}
+                            </span>
+                            {member.isPinProtected && !memberUnlocked && (
+                              <Lock className="w-3 h-3 text-amber-600 shrink-0" />
+                            )}
+                          </div>
+                          <p className="font-display text-sm font-semibold text-slate-900 truncate">
+                            {member.fullName}
+                          </p>
+                          <p className="text-xs text-slate-500 truncate">
+                            {member.role}
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Expanded All Family Nex Cards View */}
+                {showAllFamilyCards && (
+                  <div className="border-t border-slate-200 pt-5 space-y-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-sm font-semibold text-slate-800">
+                        All {family.familyName} Nex Cards
+                      </h3>
+                      <span className="text-xs text-slate-500">
+                        Click any member card above or unlock PIN-protected members to download PNG / .vcf
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                      {familyMembers.map((member) => {
+                        const isMemberUnlocked =
+                          !member.isPinProtected ||
+                          Boolean(unlockedVaults[member.profileId]);
+                        if (!isMemberUnlocked) {
+                          return (
+                            <div
+                              key={member.profileId}
+                              className="rounded-3xl bg-slate-50 border border-slate-200 p-6 flex flex-col justify-between gap-4"
+                            >
+                              <div className="flex items-center gap-3.5">
+                                <div className="w-12 h-12 rounded-2xl bg-slate-900 text-amber-300 flex items-center justify-center shrink-0">
+                                  <Lock className="w-5 h-5" />
+                                </div>
+                                <div className="min-w-0">
+                                  <p className="font-mono-code text-xs text-cyan-700">
+                                    {member.profileId} · {member.familyRelation || 'Member'}
+                                  </p>
+                                  <h4 className="font-display text-lg font-bold text-slate-900 truncate">
+                                    {member.fullName}
+                                  </h4>
+                                  <p className="text-xs text-slate-600 truncate">
+                                    {member.role}
+                                  </p>
+                                </div>
+                              </div>
+                              <p className="text-xs text-slate-600">
+                                This member&apos;s Nex Card is protected with a 4-digit PIN.
+                              </p>
+                              <button
+                                type="button"
+                                onClick={() => handleSelectFamilyMember(member)}
+                                className="min-h-[42px] px-4 py-2 rounded-xl bg-cyan-600 text-white text-xs font-semibold hover:bg-cyan-700 transition-colors cursor-pointer"
+                              >
+                                Enter PIN to Unlock Card
+                              </button>
+                            </div>
+                          );
+                        }
+
+                        return (
+                          <div key={member.profileId} className="space-y-2">
+                            <DigitalIdCard
+                              profile={member}
+                              profileId={member.profileId}
+                              compactActions
+                            />
+                            <div className="flex justify-end">
+                              <button
+                                type="button"
+                                onClick={() => downloadVCard(member)}
+                                className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200 hover:bg-slate-100 text-xs font-medium text-slate-800 inline-flex items-center gap-1.5 cursor-pointer"
+                              >
+                                <UserPlus className="w-3.5 h-3.5 text-cyan-600" />
+                                <span>Save {member.fullName.split(' ')[0]}&apos;s Contact (.vcf)</span>
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </>
+            )
+          )}
+        </section>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         {/* Mobile-first Light Mode Public Contact & Bio Details */}
@@ -465,6 +931,15 @@ export function PublicProfileView({
                 </span>
                 <span aria-hidden="true">·</span>
                 <span>{categoryLabel}</span>
+                {profile.familyName && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-medium text-cyan-800">
+                      {profile.familyName}
+                      {profile.familyRelation ? ` (${profile.familyRelation})` : ''}
+                    </span>
+                  </>
+                )}
                 {profile.eventName && (
                   <>
                     <span aria-hidden="true">·</span>
@@ -635,7 +1110,7 @@ export function PublicProfileView({
           )}
         </section>
 
-        {/* Official Glassmorphic Badge Card */}
+        {/* Official Glassmorphic Nex Card */}
         <aside className="lg:col-span-5 lg:sticky lg:top-24">
           <DigitalIdCard
             profile={profile}

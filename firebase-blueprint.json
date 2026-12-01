@@ -1,8 +1,8 @@
 {
   "entities": {
     "Profile": {
-      "title": "Digital Profile & ID Card",
-      "description": "A verified digital identity card stored by unique profileId (e.g., UID-8492) with optional custom gradient theme, event linkage, and PIN-protection metadata.",
+      "title": "Digital Profile & Nex Card",
+      "description": "A verified Nex Card stored by unique profileId (e.g., UID-8492) with optional custom gradient theme, event linkage, family household linkage, and PIN-protection metadata.",
       "type": "object",
       "properties": {
         "profileId": {
@@ -22,13 +22,13 @@
           "type": "string",
           "minLength": 2,
           "maxLength": 80,
-          "description": "Full display name printed on the digital ID card."
+          "description": "Full display name printed on the Nex Card."
         },
         "role": {
           "type": "string",
           "minLength": 2,
           "maxLength": 80,
-          "description": "Professional title or role such as Developer, Gamer, or Business Owner."
+          "description": "Professional title or role such as Developer, Gamer, or Family Member."
         },
         "cardCategory": {
           "type": "string",
@@ -83,7 +83,7 @@
         "cardTheme": {
           "type": "string",
           "enum": ["obsidian", "cobalt", "emerald", "frost", "custom"],
-          "description": "Visual finish of the glassmorphic ID badge."
+          "description": "Visual finish of the glassmorphic Nex Card."
         },
         "customAccentHex": {
           "type": "string",
@@ -127,6 +127,23 @@
           "maxLength": 128,
           "description": "Organizer UID of the linked event for event pass listing."
         },
+        "familyId": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 32,
+          "pattern": "^FAM-[A-Z0-9]{4,16}$",
+          "description": "Optional Family / Household ID linking all household members (Ayushman-style multi-member card lookup)."
+        },
+        "familyName": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Display name of the linked household / family."
+        },
+        "familyRelation": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Member's relation in the household (e.g., Head of Family, Spouse, Son, Daughter)."
+        },
         "scanCount": {
           "type": "integer",
           "description": "Total QR code and public link visits tracked for this card."
@@ -149,6 +166,64 @@
         "role",
         "avatarUrl",
         "cardTheme",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Family": {
+      "title": "Family / Household Card Group",
+      "description": "A household group (e.g., FAM-8492) linking multiple family member Nex Cards so scanning any member's QR code reveals the entire family's cards.",
+      "type": "object",
+      "properties": {
+        "familyId": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 32,
+          "pattern": "^FAM-[A-Z0-9]{4,16}$",
+          "description": "Unique family identifier such as FAM-TECH26."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Firebase Auth UID of the family account owner."
+        },
+        "familyName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Display name of the family or household (e.g., Sharma Parivar)."
+        },
+        "headName": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Optional name of the head of household."
+        },
+        "city": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Optional city or locality of the household."
+        },
+        "memberProfileIds": {
+          "type": "array",
+          "description": "Bounded list (max 15) of member profileId strings belonging to this family."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "familyId",
+        "ownerId",
+        "familyName",
+        "memberProfileIds",
         "createdAt",
         "updatedAt"
       ]
@@ -335,13 +410,19 @@
       "schema": {
         "$ref": "#/entities/Profile"
       },
-      "description": "Publicly retrievable by exact profileId for QR/NFC lookup; sensitive PII is omitted and stored in protectedVault when isPinProtected is true."
+      "description": "Publicly retrievable by exact profileId for QR/NFC lookup; supports optional familyId linkage and PIN-locked PII isolation."
     },
     "/profiles/{profileId}/protectedVault/{verifierId}": {
       "schema": {
         "$ref": "#/entities/ProtectedVault"
       },
       "description": "PIN-locked private contact payload keyed by SHA-256 verifier. Unauthenticated visitors can only get by exact verifierId; list is restricted to the card owner."
+    },
+    "/families/{familyId}": {
+      "schema": {
+        "$ref": "#/entities/Family"
+      },
+      "description": "Household groups linking multiple member Nex Cards (max 15). Publicly readable by exact familyId referenced on a scanned member card; writable/listable only by ownerId."
     },
     "/events/{eventId}": {
       "schema": {

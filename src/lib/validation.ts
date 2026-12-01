@@ -3,6 +3,8 @@ import type {
   CardTheme,
   EventCategory,
   EventFormValues,
+  FamilyFormValues,
+  FamilyRelation,
   ProfileFormValues,
 } from '../types/profile';
 
@@ -38,6 +40,28 @@ export const EVENT_LIMITS = {
   maxCardsMin: 1,
   maxCardsMax: 10000,
 } as const;
+
+export const FAMILY_LIMITS = {
+  familyIdPattern: /^FAM-[A-Z0-9]{4,16}$/,
+  familyNameMin: 2,
+  familyNameMax: 80,
+  headNameMax: 80,
+  cityMax: 120,
+  relationMax: 40,
+  maxMembers: 15,
+} as const;
+
+export const FAMILY_RELATIONS: FamilyRelation[] = [
+  'Head of Family',
+  'Spouse',
+  'Father',
+  'Mother',
+  'Son',
+  'Daughter',
+  'Brother',
+  'Sister',
+  'Member',
+];
 
 export const VALID_CARD_THEMES: CardTheme[] = [
   'obsidian',
@@ -82,7 +106,7 @@ export const EVENT_CATEGORY_META: Record<
   sports_match: { label: 'Cricket / Sports Match', sampleTitle: 'Premier Cricket Cup' },
   community_drive: { label: 'Community Drive', sampleTitle: 'Neighborhood Green Drive' },
   conference: { label: 'Conference / Summit', sampleTitle: 'Founders & Builders Meetup' },
-  custom: { label: 'Custom Event', sampleTitle: 'Special Event Pass' },
+  custom: { label: 'Function / Custom Event', sampleTitle: 'Family Function & Gathering' },
 };
 
 export const CUSTOM_ACCENT_PRESETS: {
@@ -113,12 +137,26 @@ export function generateCandidateEventId(name?: string): string {
   return `EVT-${code.length >= 4 ? code : randomNum}`;
 }
 
+export function generateCandidateFamilyId(familyName?: string): string {
+  const prefix = (familyName || '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 4);
+  const randomNum = Math.floor(1000 + Math.random() * 9000);
+  const code = `${prefix}${randomNum}`.slice(0, 12);
+  return `FAM-${code.length >= 4 ? code : randomNum}`;
+}
+
 export function isValidProfileId(id: string | null | undefined): id is string {
   return typeof id === 'string' && PROFILE_LIMITS.profileIdPattern.test(id.trim());
 }
 
 export function isValidEventId(id: string | null | undefined): id is string {
   return typeof id === 'string' && EVENT_LIMITS.eventIdPattern.test(id.trim().toUpperCase());
+}
+
+export function isValidFamilyId(id: string | null | undefined): id is string {
+  return typeof id === 'string' && FAMILY_LIMITS.familyIdPattern.test(id.trim().toUpperCase());
 }
 
 export function isValidHexColor(hex: string | null | undefined): hex is string {
@@ -196,6 +234,16 @@ export function sanitizeProfilePayload(values: ProfileFormValues): ProfileFormVa
     ? values.customGradientToHex.trim().toUpperCase()
     : '#0D9488';
 
+  const cleanFamilyId = isValidFamilyId(values.familyId)
+    ? values.familyId.trim().toUpperCase()
+    : undefined;
+  const cleanFamilyName = cleanFamilyId
+    ? values.familyName?.trim().slice(0, FAMILY_LIMITS.familyNameMax) || undefined
+    : undefined;
+  const cleanFamilyRelation = cleanFamilyId
+    ? values.familyRelation?.trim().slice(0, FAMILY_LIMITS.relationMax) || 'Member'
+    : undefined;
+
   return {
     fullName: values.fullName.trim().slice(0, PROFILE_LIMITS.fullNameMax),
     role: values.role.trim().slice(0, PROFILE_LIMITS.roleMax),
@@ -219,6 +267,9 @@ export function sanitizeProfilePayload(values: ProfileFormValues): ProfileFormVa
     eventId: values.eventId,
     eventName: values.eventName,
     eventOwnerId: values.eventOwnerId,
+    familyId: cleanFamilyId,
+    familyName: cleanFamilyName,
+    familyRelation: cleanFamilyRelation,
   };
 }
 
@@ -255,6 +306,24 @@ export function validateEventForm(
   return errors;
 }
 
+export function validateFamilyForm(values: FamilyFormValues): Record<string, string> {
+  const errors: Record<string, string> = {};
+  const familyName = values.familyName.trim();
+  if (
+    familyName.length < FAMILY_LIMITS.familyNameMin ||
+    familyName.length > FAMILY_LIMITS.familyNameMax
+  ) {
+    errors.familyName = `Family name must be between ${FAMILY_LIMITS.familyNameMin} and ${FAMILY_LIMITS.familyNameMax} characters.`;
+  }
+  if (values.headName.trim().length > FAMILY_LIMITS.headNameMax) {
+    errors.headName = `Head name must be ${FAMILY_LIMITS.headNameMax} characters or fewer.`;
+  }
+  if (values.city.trim().length > FAMILY_LIMITS.cityMax) {
+    errors.city = `City / Address must be ${FAMILY_LIMITS.cityMax} characters or fewer.`;
+  }
+  return errors;
+}
+
 export function normalizeExternalUrl(
   raw: string,
   platform?: 'github' | 'linkedin' | 'twitter' | 'website'
@@ -286,4 +355,9 @@ export function getPublicProfileUrl(profileId: string): string {
 export function getEventGeneratorUrl(eventId: string): string {
   if (typeof window === 'undefined') return `/?event=${eventId}`;
   return `${window.location.origin}/?event=${encodeURIComponent(eventId)}`;
+}
+
+export function getFamilyUrl(familyId: string): string {
+  if (typeof window === 'undefined') return `/?family=${familyId}`;
+  return `${window.location.origin}/?family=${encodeURIComponent(familyId)}`;
 }

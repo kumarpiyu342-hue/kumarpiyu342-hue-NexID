@@ -2,8 +2,10 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   collection,
   doc,
+  getDoc,
   onSnapshot,
   query,
+  serverTimestamp,
   where,
   writeBatch,
 } from 'firebase/firestore';
@@ -95,6 +97,9 @@ export function MyCardsView({
             eventId: data.eventId,
             eventName: data.eventName,
             eventOwnerId: data.eventOwnerId,
+            familyId: data.familyId,
+            familyName: data.familyName,
+            familyRelation: data.familyRelation,
             scanCount: typeof data.scanCount === 'number' ? data.scanCount : 0,
             createdAt: data.createdAt ?? null,
             updatedAt: data.updatedAt ?? null,
@@ -182,7 +187,8 @@ export function MyCardsView({
         c.fullName.toLowerCase().includes(q) ||
         c.role.toLowerCase().includes(q) ||
         c.docId.toLowerCase().includes(q) ||
-        (c.eventName?.toLowerCase().includes(q) ?? false);
+        (c.eventName?.toLowerCase().includes(q) ?? false) ||
+        (c.familyName?.toLowerCase().includes(q) ?? false);
       return matchesCategory && matchesQuery;
     });
   }, [cards, categoryFilter, searchTerm]);
@@ -241,12 +247,31 @@ export function MyCardsView({
   const handleDeleteByDocId = async (docId: string) => {
     setDeletingDocId(docId);
     const path = `profiles/${docId}`;
+    const targetCard = cards.find((c) => c.docId === docId);
     try {
       const vaultIds = await getAllOwnerVaultDocIds(docId, user.uid);
       const batch = writeBatch(db);
       for (const vId of vaultIds) {
         batch.delete(doc(db, 'profiles', docId, 'protectedVault', vId));
       }
+
+      if (targetCard?.familyId) {
+        const famRef = doc(db, 'families', targetCard.familyId);
+        const famSnap = await getDoc(famRef);
+        if (famSnap.exists()) {
+          const famData = famSnap.data() as {
+            ownerId?: string;
+            memberProfileIds?: string[];
+          };
+          if (famData.ownerId === user.uid && Array.isArray(famData.memberProfileIds)) {
+            batch.update(famRef, {
+              memberProfileIds: famData.memberProfileIds.filter((id) => id !== docId),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+      }
+
       batch.delete(doc(db, 'profiles', docId));
       await batch.commit();
       setConfirmDeleteDocId(null);
@@ -388,6 +413,17 @@ export function MyCardsView({
                           <span aria-hidden="true">·</span>
                           <span className="text-slate-700 font-medium">
                             {activeCard.eventName}
+                          </span>
+                        </>
+                      )}
+                      {activeCard.familyName && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-cyan-800 font-medium">
+                            {activeCard.familyName}
+                            {activeCard.familyRelation
+                              ? ` (${activeCard.familyRelation})`
+                              : ''}
                           </span>
                         </>
                       )}
@@ -580,6 +616,15 @@ export function MyCardsView({
                             <>
                               <span aria-hidden="true">·</span>
                               <span className="text-slate-700">{card.eventName}</span>
+                            </>
+                          )}
+                          {card.familyName && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="text-cyan-800">
+                                {card.familyName}
+                                {card.familyRelation ? ` (${card.familyRelation})` : ''}
+                              </span>
                             </>
                           )}
                         </div>

@@ -30,6 +30,7 @@ import type {
   EventCategory,
   EventFormValues,
   EventRecord,
+  FamilyRecord,
   ProfileRecord,
 } from '../types/profile';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
@@ -42,11 +43,18 @@ import {
   VALID_EVENT_CATEGORIES,
   validateEventForm,
 } from '../lib/validation';
+import { FamilyView } from './FamilyView';
 
 interface EventManagerViewProps {
   user: User;
+  userCards: ProfileRecord[];
+  families: FamilyRecord[];
+  familiesLoading: boolean;
+  initialTab?: 'events' | 'families';
   onOpenEventGenerator: (eventId: string) => void;
   onOpenPublicProfile: (profileId: string) => void;
+  onOpenFamilyPublic: (familyId: string) => void;
+  onCreateMemberCard: (family: FamilyRecord) => void;
 }
 
 const INITIAL_EVENT_FORM: EventFormValues = {
@@ -72,9 +80,16 @@ const EVENT_THEME_OPTIONS: { id: CardTheme; label: string }[] = [
 
 export function EventManagerView({
   user,
+  userCards,
+  families,
+  familiesLoading,
+  initialTab = 'events',
   onOpenEventGenerator,
   onOpenPublicProfile,
+  onOpenFamilyPublic,
+  onCreateMemberCard,
 }: EventManagerViewProps) {
+  const [activeTab, setActiveTab] = useState<'events' | 'families'>(initialTab);
   const [events, setEvents] = useState<EventRecord[]>([]);
   const [eventPasses, setEventPasses] = useState<ProfileRecord[]>([]);
   const [loading, setLoading] = useState(true);
@@ -90,6 +105,10 @@ export function EventManagerView({
   const [quotaError, setQuotaError] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
 
   useEffect(() => {
     setLoading(true);
@@ -173,6 +192,9 @@ export function EventManagerView({
             eventId: data.eventId,
             eventName: data.eventName,
             eventOwnerId: data.eventOwnerId,
+            familyId: data.familyId,
+            familyName: data.familyName,
+            familyRelation: data.familyRelation,
             scanCount: typeof data.scanCount === 'number' ? data.scanCount : 0,
             createdAt: data.createdAt ?? null,
             updatedAt: data.updatedAt ?? null,
@@ -342,18 +364,62 @@ export function EventManagerView({
           </div>
         </div>
 
+        {activeTab === 'events' && (
+          <button
+            type="button"
+            onClick={() => setShowCreateForm((prev) => !prev)}
+            className="min-h-[44px] px-4 py-2.5 rounded-xl bg-cyan-600 text-white font-semibold text-sm hover:bg-cyan-700 transition-colors inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            <span>{showCreateForm ? 'Close Event Form' : 'Create Event Sub-Generator'}</span>
+          </button>
+        )}
+      </div>
+
+      {/* Events Section Sub-Navigation: Event Quotas vs Family / Group Cards */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-4">
         <button
           type="button"
-          onClick={() => setShowCreateForm((prev) => !prev)}
-          className="min-h-[44px] px-4 py-2.5 rounded-xl bg-cyan-600 text-white font-semibold text-sm hover:bg-cyan-700 transition-colors inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
+          onClick={() => setActiveTab('events')}
+          className={`min-h-[42px] px-4 py-2 rounded-xl border text-sm font-medium inline-flex items-center gap-2 whitespace-nowrap cursor-pointer transition-colors ${
+            activeTab === 'events'
+              ? 'bg-slate-900 border-slate-900 text-white'
+              : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+          }`}
         >
-          <Plus className="w-4 h-4" />
-          <span>{showCreateForm ? 'Close Event Form' : 'Create Event Sub-Generator'}</span>
+          <Layers className="w-4 h-4" />
+          <span>Event Sub-Generators ({events.length})</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('families')}
+          className={`min-h-[42px] px-4 py-2 rounded-xl border text-sm font-medium inline-flex items-center gap-2 whitespace-nowrap cursor-pointer transition-colors ${
+            activeTab === 'families'
+              ? 'bg-cyan-600 border-cyan-600 text-white'
+              : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+          }`}
+        >
+          <Users className="w-4 h-4" />
+          <span>Family Cards for Events ({families.length})</span>
         </button>
       </div>
 
-      {/* Create Event Form */}
-      {showCreateForm && (
+      {activeTab === 'families' ? (
+        <FamilyView
+          embedded
+          user={user}
+          userCards={userCards}
+          families={families}
+          familiesLoading={familiesLoading}
+          onCreateMemberCard={onCreateMemberCard}
+          onOpenFamilyPublic={onOpenFamilyPublic}
+          onOpenProfile={onOpenPublicProfile}
+        />
+      ) : (
+        <>
+          {/* Create Event Form */}
+          {showCreateForm && (
         <form
           onSubmit={handleCreateEvent}
           noValidate
@@ -887,6 +953,14 @@ export function EventManagerView({
                         </span>
                         <span aria-hidden="true"> · </span>
                         <span>{pass.role}</span>
+                        {pass.familyName && (
+                          <>
+                            <span aria-hidden="true"> · </span>
+                            <span className="text-cyan-800 font-medium">
+                              {pass.familyName}
+                            </span>
+                          </>
+                        )}
                         <span aria-hidden="true"> · </span>
                         <span className="tabular-nums">{pass.scanCount} scans</span>
                       </p>
@@ -904,6 +978,8 @@ export function EventManagerView({
             )}
           </aside>
         </div>
+      )}
+        </>
       )}
     </div>
   );

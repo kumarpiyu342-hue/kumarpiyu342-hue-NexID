@@ -6,22 +6,34 @@ import {
   onSnapshot,
   runTransaction,
   serverTimestamp,
+  setDoc,
 } from 'firebase/firestore';
 import {
   AlertTriangle,
   ArrowLeft,
   Calendar,
+  Loader2,
   MapPin,
   Ticket,
+  Users,
 } from 'lucide-react';
-import type { EventRecord, ProfileFormValues } from '../types/profile';
+import type {
+  EventRecord,
+  FamilyFormValues,
+  FamilyRecord,
+  ProfileFormValues,
+} from '../types/profile';
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { computePinVerifier, generatePinSalt } from '../lib/security';
 import {
   EVENT_CATEGORY_META,
+  FAMILY_LIMITS,
+  generateCandidateFamilyId,
   generateCandidateProfileId,
   isValidEventId,
+  isValidFamilyId,
   sanitizeProfilePayload,
+  validateFamilyForm,
   validateProfileForm,
 } from '../lib/validation';
 import { DigitalIdCard } from './DigitalIdCard';
@@ -30,16 +42,20 @@ import { ProfileForm, STUDIO_PRESET_AVATARS } from './ProfileForm';
 interface EventGeneratorViewProps {
   eventId: string;
   user: User | null;
+  families?: FamilyRecord[];
   onRequireAuth: (pendingCallback: () => Promise<void>) => void;
   onOpenPublicProfile: (profileId: string) => void;
+  onOpenFamilyPublic?: (familyId: string) => void;
   onBackToStudio: () => void;
 }
 
 export function EventGeneratorView({
   eventId,
   user,
+  families = [],
   onRequireAuth,
   onOpenPublicProfile,
+  onOpenFamilyPublic,
   onBackToStudio,
 }: EventGeneratorViewProps) {
   const [eventData, setEventData] = useState<EventRecord | null>(null);
@@ -69,6 +85,17 @@ export function EventGeneratorView({
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [mintedProfileId, setMintedProfileId] = useState<string | null>(null);
+  const [mintedFamilyId, setMintedFamilyId] = useState<string | null>(null);
+
+  // Quick-create Family Group inline inside Event Sub-Generator
+  const [showQuickFamilyModal, setShowQuickFamilyModal] = useState(false);
+  const [quickFamilyForm, setQuickFamilyForm] = useState<FamilyFormValues>({
+    familyName: '',
+    headName: '',
+    city: '',
+  });
+  const [quickFamilyErrors, setQuickFamilyErrors] = useState<Record<string, string>>({});
+  const [creatingFamily, setCreatingFamily] = useState(false);
 
   useEffect(() => {
     const normalizedEventId = eventId.trim().toUpperCase();
@@ -82,6 +109,7 @@ export function EventGeneratorView({
     setNotFound(false);
     setThemeInitialized(false);
     setMintedProfileId(null);
+    setMintedFamilyId(null);
 
     const unsubscribe = onSnapshot(
       doc(db, 'events', normalizedEventId),
@@ -149,6 +177,70 @@ export function EventGeneratorView({
     return `UID-${Date.now().toString().slice(-6)}`;
   };
 
+  const handleQuickCreateFamily = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const errs = validateFamilyForm(quickFamilyForm);
+    setQuickFamilyErrors(errs);
+    if (Object.keys(errs).length > 0) return;
+
+    const createAction = async () => {
+      const currentUser = auth.currentUser;
+      if (!currentUser) return;
+      setCreatingFamily(true);
+      try {
+        const cleanName = quickFamilyForm.familyName
+          .trim()
+          .slice(0, FAMILY_LIMITS.familyNameMax);
+        const cleanHead = quickFamilyForm.headName
+          .trim()
+          .slice(0, FAMILY_LIMITS.headNameMax);
+        const cleanCity = quickFamilyForm.city
+          .trim()
+          .slice(0, FAMILY_LIMITS.cityMax);
+
+        let newFamilyId = generateCandidateFamilyId(cleanName);
+        const existingSnap = await getDoc(doc(db, 'families', newFamilyId));
+        if (existingSnap.exists()) {
+          newFamilyId = `FAM-${Date.now().toString().slice(-6)}`;
+        }
+
+        const payload: Record<string, unknown> = {
+          familyId: newFamilyId,
+          ownerId: currentUser.uid,
+          familyName: cleanName,
+          memberProfileIds: [],
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        if (cleanHead) payload.headName = cleanHead;
+        if (cleanCity) payload.city = cleanCity;
+
+        await setDoc(doc(db, 'families', newFamilyId), payload);
+        setFormValues((prev) => ({
+          ...prev,
+          familyId: newFamilyId,
+          familyName: cleanName,
+          familyRelation: prev.familyRelation || 'Head of Family',
+        }));
+        setQuickFamilyForm({ familyName: '', headName: '', city: '' });
+        setShowQuickFamilyModal(false);
+      } catch (err) {
+        setQuickFamilyErrors({
+          familyName:
+            err instanceof Error ? err.message : 'Unable to create family group.',
+        });
+      } finally {
+        setCreatingFamily(false);
+      }
+    };
+
+    if (!user && !auth.currentUser) {
+      onRequireAuth(createAction);
+      return;
+    }
+    await createAction();
+  };
+
   const mintEventCardTransaction = async (currentUser: User) => {
     if (!eventData) return;
 
@@ -175,7 +267,9 @@ export function EventGeneratorView({
         typeof latest.maxCards === 'number' ? latest.maxCards : 50;
 
       if (latest.isActive === false) {
-        throw new Error('Pass generation for this event is currently paused by the organizer.');
+        throw new Error(
+          'Pass generation for this event is currently paused by the organizer.'
+        );
       }
 
       if (latestCount >= latestMax) {
@@ -188,6 +282,33 @@ export function EventGeneratorView({
       const existingProfile = await transaction.get(profileRef);
       if (existingProfile.exists()) {
         throw new Error('Generated ID collision occurred. Please submit again.');
+      }
+
+      let linkedFamilyId: string | undefined;
+      let linkedFamilyName: string | undefined;
+      let nextFamilyMembers: string[] | undefined;
+
+      if (clean.familyId && isValidFamilyId(clean.familyId)) {
+        const famRef = doc(db, 'families', clean.familyId);
+        const famSnap = await transaction.get(famRef);
+        if (!famSnap.exists()) {
+          throw new Error('Selected family group no longer exists.');
+        }
+        const famData = famSnap.data() as Partial<FamilyRecord>;
+        if (famData.ownerId !== currentUser.uid) {
+          throw new Error('You can only link passes to your own family groups.');
+        }
+        const existingMembers = Array.isArray(famData.memberProfileIds)
+          ? famData.memberProfileIds
+          : [];
+        if (existingMembers.length >= FAMILY_LIMITS.maxMembers) {
+          throw new Error(
+            `Family ${famData.familyName || clean.familyId} has reached the maximum ${FAMILY_LIMITS.maxMembers} members.`
+          );
+        }
+        linkedFamilyId = clean.familyId;
+        linkedFamilyName = famData.familyName || clean.familyName || 'Family Group';
+        nextFamilyMembers = [...existingMembers, newId];
       }
 
       const baseProfile: Record<string, unknown> = {
@@ -208,6 +329,12 @@ export function EventGeneratorView({
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
+
+      if (linkedFamilyId && linkedFamilyName) {
+        baseProfile.familyId = linkedFamilyId;
+        baseProfile.familyName = linkedFamilyName;
+        baseProfile.familyRelation = clean.familyRelation || 'Member';
+      }
 
       if (clean.isPinProtected && pinSalt && pinVerifier) {
         baseProfile.pinSalt = pinSalt;
@@ -245,9 +372,17 @@ export function EventGeneratorView({
         lastIssuedProfileId: newId,
         updatedAt: serverTimestamp(),
       });
+
+      if (linkedFamilyId && nextFamilyMembers) {
+        transaction.update(doc(db, 'families', linkedFamilyId), {
+          memberProfileIds: nextFamilyMembers,
+          updatedAt: serverTimestamp(),
+        });
+      }
     });
 
     setMintedProfileId(newId);
+    setMintedFamilyId(clean.familyId ?? null);
   };
 
   const handleSubmitEventForm = async () => {
@@ -431,18 +566,126 @@ export function EventGeneratorView({
         )}
       </div>
 
+      {/* Inline Quick Create Family Group for Event Passes */}
+      {showQuickFamilyModal && (
+        <form
+          onSubmit={handleQuickCreateFamily}
+          noValidate
+          className="rounded-3xl bg-white border border-cyan-200 shadow-sm p-6 space-y-4"
+        >
+          <div className="flex items-center justify-between gap-3 border-b border-slate-200 pb-3">
+            <div className="flex items-center gap-2">
+              <Users className="w-4 h-4 text-cyan-600" />
+              <h2 className="font-display text-base font-semibold text-slate-900">
+                Create Family Group for {eventData.name}
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowQuickFamilyModal(false)}
+              className="text-xs font-medium text-slate-500 hover:text-slate-800 cursor-pointer"
+            >
+              Close
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+            <div className="space-y-1">
+              <label htmlFor="quickFamName" className="block text-xs font-medium text-slate-700">
+                Family Name <span className="text-cyan-600">*</span>
+              </label>
+              <input
+                id="quickFamName"
+                type="text"
+                maxLength={FAMILY_LIMITS.familyNameMax}
+                value={quickFamilyForm.familyName}
+                onChange={(e) =>
+                  setQuickFamilyForm((prev) => ({
+                    ...prev,
+                    familyName: e.target.value,
+                  }))
+                }
+                placeholder="e.g., Sharma Family"
+                className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-sm"
+              />
+              {quickFamilyErrors.familyName && (
+                <p className="text-xs text-rose-600">{quickFamilyErrors.familyName}</p>
+              )}
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="quickFamHead" className="block text-xs font-medium text-slate-700">
+                Head of Family (Optional)
+              </label>
+              <input
+                id="quickFamHead"
+                type="text"
+                maxLength={FAMILY_LIMITS.headNameMax}
+                value={quickFamilyForm.headName}
+                onChange={(e) =>
+                  setQuickFamilyForm((prev) => ({
+                    ...prev,
+                    headName: e.target.value,
+                  }))
+                }
+                placeholder="e.g., Rajesh Sharma"
+                className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-sm"
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="quickFamCity" className="block text-xs font-medium text-slate-700">
+                City / Group Note (Optional)
+              </label>
+              <input
+                id="quickFamCity"
+                type="text"
+                maxLength={FAMILY_LIMITS.cityMax}
+                value={quickFamilyForm.city}
+                onChange={(e) =>
+                  setQuickFamilyForm((prev) => ({
+                    ...prev,
+                    city: e.target.value,
+                  }))
+                }
+                placeholder="e.g., Jaipur"
+                className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-sm"
+              />
+            </div>
+          </div>
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              disabled={creatingFamily}
+              className="min-h-[40px] px-4 py-2 rounded-xl bg-cyan-600 text-white text-xs font-semibold hover:bg-cyan-700 inline-flex items-center gap-2 cursor-pointer"
+            >
+              {creatingFamily && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>Create &amp; Select Family</span>
+            </button>
+          </div>
+        </form>
+      )}
+
       {mintedProfileId && (
         <div className="rounded-2xl bg-emerald-50 border border-emerald-200 px-5 py-4 flex flex-wrap items-center justify-between gap-3">
           <p className="text-sm font-medium text-emerald-900">
-            Event ID card <span className="font-mono-code font-bold">{mintedProfileId}</span> issued for {eventData.name}.
+            Event Nex Card <span className="font-mono-code font-bold">{mintedProfileId}</span> issued for {eventData.name}.
           </p>
-          <button
-            type="button"
-            onClick={() => onOpenPublicProfile(mintedProfileId)}
-            className="text-xs font-semibold text-cyan-700 hover:text-cyan-800 underline underline-offset-4 cursor-pointer"
-          >
-            Open Public Pass ({mintedProfileId})
-          </button>
+          <div className="flex flex-wrap items-center gap-4">
+            <button
+              type="button"
+              onClick={() => onOpenPublicProfile(mintedProfileId)}
+              className="text-xs font-semibold text-cyan-700 hover:text-cyan-800 underline underline-offset-4 cursor-pointer"
+            >
+              Open Public Pass ({mintedProfileId})
+            </button>
+            {mintedFamilyId && onOpenFamilyPublic && (
+              <button
+                type="button"
+                onClick={() => onOpenFamilyPublic(mintedFamilyId)}
+                className="text-xs font-semibold text-slate-800 hover:text-slate-900 underline underline-offset-4 cursor-pointer"
+              >
+                View All Family Cards ({mintedFamilyId})
+              </button>
+            )}
+          </div>
         </div>
       )}
 
@@ -456,6 +699,8 @@ export function EventGeneratorView({
             submitError={submitError}
             isSignedIn={Boolean(user)}
             disabledSubmit={limitReached || !eventData.isActive}
+            families={families}
+            onNavigateToFamily={() => setShowQuickFamilyModal(true)}
             submitButtonText={
               limitReached
                 ? `Limit Reached (${eventData.generatedCount}/${eventData.maxCards})`

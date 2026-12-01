@@ -14,6 +14,10 @@ service cloud.firestore {
       return id is string && id.size() >= 6 && id.size() <= 32 && id.matches('^EVT-[A-Z0-9]{4,16}$');
     }
 
+    function isValidFamilyId(id) {
+      return id is string && id.size() >= 6 && id.size() <= 32 && id.matches('^FAM-[A-Z0-9]{4,16}$');
+    }
+
     function isValidSha256Id(id) {
       return id is string && id.size() == 64 && id.matches('^[a-f0-9]{64}$');
     }
@@ -117,6 +121,9 @@ service cloud.firestore {
           'eventId',
           'eventName',
           'eventOwnerId',
+          'familyId',
+          'familyName',
+          'familyRelation',
           'scanCount',
           'createdAt',
           'updatedAt'
@@ -142,7 +149,47 @@ service cloud.firestore {
         (!('eventId' in data) || isValidEventId(data.eventId)) &&
         isOptionalString(data, 'eventName', 80) &&
         isOptionalString(data, 'eventOwnerId', 128) &&
+        (!('familyId' in data) || isValidFamilyId(data.familyId)) &&
+        isOptionalString(data, 'familyName', 80) &&
+        isOptionalString(data, 'familyRelation', 40) &&
         (!('scanCount' in data) || (data.scanCount is int && data.scanCount >= 0 && data.scanCount <= 100000000)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFamily(data, familyId) {
+      return data.keys().hasAll([
+          'familyId',
+          'ownerId',
+          'familyName',
+          'memberProfileIds',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'familyId',
+          'ownerId',
+          'familyName',
+          'headName',
+          'city',
+          'memberProfileIds',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.familyId is string &&
+        data.familyId == familyId &&
+        isValidFamilyId(data.familyId) &&
+        data.ownerId is string &&
+        data.ownerId.size() >= 1 &&
+        data.ownerId.size() <= 128 &&
+        data.familyName is string &&
+        data.familyName.size() >= 2 &&
+        data.familyName.size() <= 80 &&
+        isOptionalString(data, 'headName', 80) &&
+        isOptionalString(data, 'city', 120) &&
+        data.memberProfileIds is list &&
+        data.memberProfileIds.size() <= 15 &&
+        (data.memberProfileIds.size() == 0 || isValidId(data.memberProfileIds[0])) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -249,6 +296,21 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidFamilyProfileLink(data) {
+      return !('familyId' in data)
+        ? (!('familyName' in data) && !('familyRelation' in data))
+        : (
+            (
+              exists(/databases/$(database)/documents/families/$(data.familyId)) &&
+              get(/databases/$(database)/documents/families/$(data.familyId)).data.ownerId == request.auth.uid
+            ) ||
+            (
+              existsAfter(/databases/$(database)/documents/families/$(data.familyId)) &&
+              getAfter(/databases/$(database)/documents/families/$(data.familyId)).data.ownerId == request.auth.uid
+            )
+          );
+    }
+
     function isScanIncrementAction() {
       return incoming().diff(existing()).affectedKeys().hasOnly(['scanCount']) &&
         incoming().scanCount is int &&
@@ -267,6 +329,7 @@ service cloud.firestore {
         (!('eventId' in existing()) ? !('eventId' in incoming()) : incoming().eventId == existing().eventId) &&
         (!('eventOwnerId' in existing()) ? !('eventOwnerId' in incoming()) : incoming().eventOwnerId == existing().eventOwnerId) &&
         (!('scanCount' in existing()) || incoming().scanCount == existing().scanCount) &&
+        isValidFamilyProfileLink(incoming()) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'fullName',
           'role',
@@ -284,6 +347,9 @@ service cloud.firestore {
           'customGradientToHex',
           'isPinProtected',
           'pinSalt',
+          'familyId',
+          'familyName',
+          'familyRelation',
           'updatedAt'
         ]);
     }
@@ -363,7 +429,7 @@ service cloud.firestore {
         (('eventOwnerId' in existing()) && existing().eventOwnerId == request.auth.uid)
       );
 
-      // Authenticated users can create their own card; event-linked cards atomically verify quota via getAfter
+      // Authenticated users can create their own card; event & family links are verified atomically
       allow create: if isSignedIn() &&
         isValidId(profileId) &&
         isValidProfile(incoming(), profileId) &&
@@ -371,7 +437,8 @@ service cloud.firestore {
         (!('scanCount' in incoming()) || incoming().scanCount == 0) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        isValidEventProfileCreate(incoming());
+        isValidEventProfileCreate(incoming()) &&
+        isValidFamilyProfileLink(incoming());
 
       // Either the authenticated owner edits profile fields, OR a visitor atomically increments scanCount by +1
       allow update: if isValidId(profileId) &&
@@ -415,6 +482,39 @@ service cloud.firestore {
           isValidSha256Id(verifierId) &&
           isAuthenticatedOwner(existing().ownerId);
       }
+    }
+
+    match /families/{familyId} {
+      // Anyone scanning a family member's QR code can fetch that exact linked family document
+      allow get: if isValidFamilyId(familyId);
+
+      // Strictly only the authenticated household owner can list their own families
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+
+      allow create: if isSignedIn() &&
+        isValidFamilyId(familyId) &&
+        isValidFamily(incoming(), familyId) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidFamilyId(familyId) &&
+        isValidFamily(incoming(), familyId) &&
+        isAuthenticatedOwner(existing().ownerId) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().familyId == existing().familyId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'familyName',
+          'headName',
+          'city',
+          'memberProfileIds',
+          'updatedAt'
+        ]);
+
+      allow delete: if isValidFamilyId(familyId) &&
+        isAuthenticatedOwner(existing().ownerId);
     }
 
     match /events/{eventId} {
