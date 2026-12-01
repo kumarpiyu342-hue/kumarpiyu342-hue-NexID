@@ -1,0 +1,353 @@
+{
+  "entities": {
+    "Profile": {
+      "title": "Digital Profile & ID Card",
+      "description": "A verified digital identity card stored by unique profileId (e.g., UID-8492) with optional custom gradient theme, event linkage, and PIN-protection metadata.",
+      "type": "object",
+      "properties": {
+        "profileId": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 32,
+          "pattern": "^UID-[0-9]{4,8}$",
+          "description": "Unique human-readable badge identifier such as UID-8492."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Firebase Auth UID of the creator who owns this profile card."
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Full display name printed on the digital ID card."
+        },
+        "role": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Professional title or role such as Developer, Gamer, or Business Owner."
+        },
+        "cardCategory": {
+          "type": "string",
+          "enum": ["developer", "gamer", "business", "creator", "custom"],
+          "description": "Persona category for multi-card switching."
+        },
+        "bio": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400,
+          "description": "Short biography shown on unlocked public profiles (stored in protectedVault when PIN-locked)."
+        },
+        "phone": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 24,
+          "pattern": "^[+0-9()\\s-]{5,24}$",
+          "description": "Contact phone number shown on unlocked public profiles (stored in protectedVault when PIN-locked)."
+        },
+        "avatarUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 150000,
+          "description": "Optimized WebP/JPEG data URL or HTTPS image URL for fast mobile loading."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 120,
+          "description": "Optional public contact email."
+        },
+        "website": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Optional portfolio or personal website URL."
+        },
+        "github": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Optional GitHub handle or URL."
+        },
+        "linkedin": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Optional LinkedIn handle or URL."
+        },
+        "twitter": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Optional X / Twitter handle or URL."
+        },
+        "cardTheme": {
+          "type": "string",
+          "enum": ["obsidian", "cobalt", "emerald", "frost", "custom"],
+          "description": "Visual finish of the glassmorphic ID badge."
+        },
+        "customAccentHex": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9A-Fa-f]{6}$",
+          "description": "Custom primary hex accent color when cardTheme is custom."
+        },
+        "customGradientToHex": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9A-Fa-f]{6}$",
+          "description": "Custom secondary gradient hex color when cardTheme is custom."
+        },
+        "isPinProtected": {
+          "type": "boolean",
+          "description": "Whether sensitive card details are locked behind a 4-digit PIN."
+        },
+        "pinSalt": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{8,64}$",
+          "description": "Non-secret per-card hex salt used with the 4-digit PIN to derive the protectedVault document ID."
+        },
+        "eventId": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 32,
+          "pattern": "^EVT-[A-Z0-9]{4,16}$",
+          "description": "Optional event ID if generated from an Event Sub-Generator."
+        },
+        "eventName": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Display name of the linked event."
+        },
+        "eventOwnerId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Organizer UID of the linked event for event pass listing."
+        },
+        "scanCount": {
+          "type": "integer",
+          "description": "Total QR code and public link visits tracked for this card."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "profileId",
+        "ownerId",
+        "fullName",
+        "role",
+        "avatarUrl",
+        "cardTheme",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ProtectedVault": {
+      "title": "PIN-Protected Profile Vault",
+      "description": "Private contact and bio payload keyed by SHA-256(profileId:pinSalt:pin) so unauthenticated visitors cannot read sensitive details without entering the correct 4-digit PIN.",
+      "type": "object",
+      "properties": {
+        "profileId": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 32,
+          "pattern": "^UID-[0-9]{4,8}$",
+          "description": "Parent profile ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Firebase Auth UID of the card owner."
+        },
+        "bio": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400,
+          "description": "Protected biography."
+        },
+        "phone": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 24,
+          "pattern": "^[+0-9()\\s-]{5,24}$",
+          "description": "Protected contact phone number."
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Optional protected email."
+        },
+        "website": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Optional protected website."
+        },
+        "github": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Optional protected GitHub handle."
+        },
+        "linkedin": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Optional protected LinkedIn handle."
+        },
+        "twitter": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Optional protected X/Twitter handle."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "profileId",
+        "ownerId",
+        "bio",
+        "phone",
+        "updatedAt"
+      ]
+    },
+    "Event": {
+      "title": "Event Sub-Generator & Quota",
+      "description": "An event container (e.g., College Fest, Cricket Match, Community Drive) with a strict maxCards generation quota and live generatedCount counter.",
+      "type": "object",
+      "properties": {
+        "eventId": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 32,
+          "pattern": "^EVT-[A-Z0-9]{4,16}$",
+          "description": "Unique event code such as EVT-TECH26."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Firebase Auth UID of the event organizer."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Display name of the event."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["college_fest", "sports_match", "community_drive", "conference", "custom"],
+          "description": "Type of event."
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Optional event description or instructions."
+        },
+        "venue": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Optional event venue or city."
+        },
+        "eventDate": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Optional event date label."
+        },
+        "maxCards": {
+          "type": "integer",
+          "description": "Maximum number of ID cards permitted for this event (1 to 10000)."
+        },
+        "generatedCount": {
+          "type": "integer",
+          "description": "Live count of ID cards generated under this event."
+        },
+        "defaultCardTheme": {
+          "type": "string",
+          "enum": ["obsidian", "cobalt", "emerald", "frost", "custom"],
+          "description": "Default badge theme pre-filled in the event sub-generator."
+        },
+        "defaultCustomAccentHex": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9A-Fa-f]{6}$",
+          "description": "Default custom primary hex accent for this event."
+        },
+        "defaultCustomGradientToHex": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9A-Fa-f]{6}$",
+          "description": "Default custom secondary gradient hex for this event."
+        },
+        "isActive": {
+          "type": "boolean",
+          "description": "Whether the event sub-generator is currently open for new IDs."
+        },
+        "lastIssuedProfileId": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 32,
+          "pattern": "^UID-[0-9]{4,8}$",
+          "description": "Most recent profileId minted under this event, used for atomic quota verification."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "eventId",
+        "ownerId",
+        "name",
+        "category",
+        "maxCards",
+        "generatedCount",
+        "defaultCardTheme",
+        "isActive",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/profiles/{profileId}": {
+      "schema": {
+        "$ref": "#/entities/Profile"
+      },
+      "description": "Publicly retrievable by exact profileId for QR/NFC lookup; sensitive PII is omitted and stored in protectedVault when isPinProtected is true."
+    },
+    "/profiles/{profileId}/protectedVault/{verifierId}": {
+      "schema": {
+        "$ref": "#/entities/ProtectedVault"
+      },
+      "description": "PIN-locked private contact payload keyed by SHA-256 verifier. Unauthenticated visitors can only get by exact verifierId; list is restricted to the card owner."
+    },
+    "/events/{eventId}": {
+      "schema": {
+        "$ref": "#/entities/Event"
+      },
+      "description": "Event configurations and atomic generation quota counters. Publicly readable by exact eventId for sub-generator pages; quota increments require atomic profile creation."
+    }
+  }
+}

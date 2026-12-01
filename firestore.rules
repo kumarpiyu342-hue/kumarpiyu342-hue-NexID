@@ -1,0 +1,447 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny all access by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 5 && id.size() <= 32 && id.matches('^UID-[0-9]{4,8}$');
+    }
+
+    function isValidEventId(id) {
+      return id is string && id.size() >= 6 && id.size() <= 32 && id.matches('^EVT-[A-Z0-9]{4,16}$');
+    }
+
+    function isValidSha256Id(id) {
+      return id is string && id.size() == 64 && id.matches('^[a-f0-9]{64}$');
+    }
+
+    function isValidHexColor(val) {
+      return val is string && val.size() == 7 && val.matches('^#[0-9A-Fa-f]{6}$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAuthenticatedOwner(ownerId) {
+      return isSignedIn() && request.auth.uid != null && ownerId == request.auth.uid;
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isValidThemeFields(data) {
+      return data.cardTheme is string &&
+        data.cardTheme in ['obsidian', 'cobalt', 'emerald', 'frost', 'custom'] &&
+        (!('customAccentHex' in data) || isValidHexColor(data.customAccentHex)) &&
+        (!('customGradientToHex' in data) || isValidHexColor(data.customGradientToHex));
+    }
+
+    function isValidPinMetadata(data) {
+      return (!('isPinProtected' in data) || data.isPinProtected is bool) &&
+        (!('pinSalt' in data) || (data.pinSalt is string && data.pinSalt.size() >= 8 && data.pinSalt.size() <= 64 && data.pinSalt.matches('^[a-f0-9]{8,64}$'))) &&
+        (
+          (!('isPinProtected' in data) || data.isPinProtected == false)
+            ? (
+                'bio' in data &&
+                data.bio is string &&
+                data.bio.size() >= 1 &&
+                data.bio.size() <= 400 &&
+                'phone' in data &&
+                data.phone is string &&
+                data.phone.size() >= 5 &&
+                data.phone.size() <= 24 &&
+                data.phone.matches('^[+0-9()\\s\\-]{5,24}$') &&
+                isOptionalString(data, 'email', 120) &&
+                isOptionalString(data, 'website', 200) &&
+                isOptionalString(data, 'github', 100) &&
+                isOptionalString(data, 'linkedin', 120) &&
+                isOptionalString(data, 'twitter', 100)
+              )
+            : (
+                // When PIN-protected, isolate all PII into protectedVault; disallow PII keys on public doc
+                'pinSalt' in data &&
+                !('bio' in data) &&
+                !('phone' in data) &&
+                !('email' in data) &&
+                !('website' in data) &&
+                !('github' in data) &&
+                !('linkedin' in data) &&
+                !('twitter' in data)
+              )
+        );
+    }
+
+    function isValidProfile(data, profileId) {
+      return data.keys().hasAll([
+          'profileId',
+          'ownerId',
+          'fullName',
+          'role',
+          'avatarUrl',
+          'cardTheme',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'profileId',
+          'ownerId',
+          'fullName',
+          'role',
+          'cardCategory',
+          'bio',
+          'phone',
+          'avatarUrl',
+          'email',
+          'website',
+          'github',
+          'linkedin',
+          'twitter',
+          'cardTheme',
+          'customAccentHex',
+          'customGradientToHex',
+          'isPinProtected',
+          'pinSalt',
+          'eventId',
+          'eventName',
+          'eventOwnerId',
+          'scanCount',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.profileId is string &&
+        data.profileId == profileId &&
+        isValidId(data.profileId) &&
+        data.ownerId is string &&
+        data.ownerId.size() >= 1 &&
+        data.ownerId.size() <= 128 &&
+        data.fullName is string &&
+        data.fullName.size() >= 2 &&
+        data.fullName.size() <= 80 &&
+        data.role is string &&
+        data.role.size() >= 2 &&
+        data.role.size() <= 80 &&
+        (!('cardCategory' in data) || (data.cardCategory is string && data.cardCategory in ['developer', 'gamer', 'business', 'creator', 'custom'])) &&
+        data.avatarUrl is string &&
+        data.avatarUrl.size() >= 1 &&
+        data.avatarUrl.size() <= 150000 &&
+        isValidThemeFields(data) &&
+        isValidPinMetadata(data) &&
+        (!('eventId' in data) || isValidEventId(data.eventId)) &&
+        isOptionalString(data, 'eventName', 80) &&
+        isOptionalString(data, 'eventOwnerId', 128) &&
+        (!('scanCount' in data) || (data.scanCount is int && data.scanCount >= 0 && data.scanCount <= 100000000)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidVault(data, profileId) {
+      return data.keys().hasAll([
+          'profileId',
+          'ownerId',
+          'bio',
+          'phone',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'profileId',
+          'ownerId',
+          'bio',
+          'phone',
+          'email',
+          'website',
+          'github',
+          'linkedin',
+          'twitter',
+          'updatedAt'
+        ]) &&
+        data.profileId is string &&
+        data.profileId == profileId &&
+        isValidId(data.profileId) &&
+        data.ownerId is string &&
+        data.ownerId.size() >= 1 &&
+        data.ownerId.size() <= 128 &&
+        data.bio is string &&
+        data.bio.size() >= 1 &&
+        data.bio.size() <= 400 &&
+        data.phone is string &&
+        data.phone.size() >= 5 &&
+        data.phone.size() <= 24 &&
+        data.phone.matches('^[+0-9()\\s\\-]{5,24}$') &&
+        isOptionalString(data, 'email', 120) &&
+        isOptionalString(data, 'website', 200) &&
+        isOptionalString(data, 'github', 100) &&
+        isOptionalString(data, 'linkedin', 120) &&
+        isOptionalString(data, 'twitter', 100) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidEvent(data, eventId) {
+      return data.keys().hasAll([
+          'eventId',
+          'ownerId',
+          'name',
+          'category',
+          'maxCards',
+          'generatedCount',
+          'defaultCardTheme',
+          'isActive',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'eventId',
+          'ownerId',
+          'name',
+          'category',
+          'description',
+          'venue',
+          'eventDate',
+          'maxCards',
+          'generatedCount',
+          'defaultCardTheme',
+          'defaultCustomAccentHex',
+          'defaultCustomGradientToHex',
+          'isActive',
+          'lastIssuedProfileId',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.eventId is string &&
+        data.eventId == eventId &&
+        isValidEventId(data.eventId) &&
+        data.ownerId is string &&
+        data.ownerId.size() >= 1 &&
+        data.ownerId.size() <= 128 &&
+        data.name is string &&
+        data.name.size() >= 2 &&
+        data.name.size() <= 80 &&
+        data.category is string &&
+        data.category in ['college_fest', 'sports_match', 'community_drive', 'conference', 'custom'] &&
+        isOptionalString(data, 'description', 300) &&
+        isOptionalString(data, 'venue', 120) &&
+        isOptionalString(data, 'eventDate', 40) &&
+        data.maxCards is int &&
+        data.maxCards >= 1 &&
+        data.maxCards <= 10000 &&
+        data.generatedCount is int &&
+        data.generatedCount >= 0 &&
+        data.generatedCount <= data.maxCards &&
+        data.defaultCardTheme is string &&
+        data.defaultCardTheme in ['obsidian', 'cobalt', 'emerald', 'frost', 'custom'] &&
+        (!('defaultCustomAccentHex' in data) || isValidHexColor(data.defaultCustomAccentHex)) &&
+        (!('defaultCustomGradientToHex' in data) || isValidHexColor(data.defaultCustomGradientToHex)) &&
+        data.isActive is bool &&
+        (!('lastIssuedProfileId' in data) || isValidId(data.lastIssuedProfileId)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isScanIncrementAction() {
+      return incoming().diff(existing()).affectedKeys().hasOnly(['scanCount']) &&
+        incoming().scanCount is int &&
+        (
+          (!('scanCount' in existing()) && incoming().scanCount == 1) ||
+          (('scanCount' in existing()) && existing().scanCount is int && incoming().scanCount == existing().scanCount + 1)
+        );
+    }
+
+    function isOwnerEditAction() {
+      return isAuthenticatedOwner(existing().ownerId) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().profileId == existing().profileId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (!('eventId' in existing()) ? !('eventId' in incoming()) : incoming().eventId == existing().eventId) &&
+        (!('eventOwnerId' in existing()) ? !('eventOwnerId' in incoming()) : incoming().eventOwnerId == existing().eventOwnerId) &&
+        (!('scanCount' in existing()) || incoming().scanCount == existing().scanCount) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'fullName',
+          'role',
+          'cardCategory',
+          'bio',
+          'phone',
+          'avatarUrl',
+          'email',
+          'website',
+          'github',
+          'linkedin',
+          'twitter',
+          'cardTheme',
+          'customAccentHex',
+          'customGradientToHex',
+          'isPinProtected',
+          'pinSalt',
+          'updatedAt'
+        ]);
+    }
+
+    function isValidEventProfileCreate(data) {
+      return !('eventId' in data)
+        ? (!('eventOwnerId' in data) && !('eventName' in data))
+        : (
+            exists(/databases/$(database)/documents/events/$(data.eventId)) &&
+            get(/databases/$(database)/documents/events/$(data.eventId)).data.isActive == true &&
+            get(/databases/$(database)/documents/events/$(data.eventId)).data.generatedCount < get(/databases/$(database)/documents/events/$(data.eventId)).data.maxCards &&
+            ('eventOwnerId' in data) &&
+            data.eventOwnerId == get(/databases/$(database)/documents/events/$(data.eventId)).data.ownerId &&
+            getAfter(/databases/$(database)/documents/events/$(data.eventId)).data.generatedCount ==
+              get(/databases/$(database)/documents/events/$(data.eventId)).data.generatedCount + 1
+          );
+    }
+
+    function isEventOwnerUpdateAction() {
+      return isAuthenticatedOwner(existing().ownerId) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().eventId == existing().eventId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().generatedCount == existing().generatedCount &&
+        incoming().maxCards >= existing().generatedCount &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name',
+          'category',
+          'description',
+          'venue',
+          'eventDate',
+          'maxCards',
+          'defaultCardTheme',
+          'defaultCustomAccentHex',
+          'defaultCustomGradientToHex',
+          'isActive',
+          'updatedAt'
+        ]);
+    }
+
+    function isEventQuotaIncrementAction(eventId) {
+      return isSignedIn() &&
+        existing().isActive == true &&
+        existing().generatedCount < existing().maxCards &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().eventId == existing().eventId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().generatedCount == existing().generatedCount + 1 &&
+        'lastIssuedProfileId' in incoming() &&
+        isValidId(incoming().lastIssuedProfileId) &&
+        !exists(/databases/$(database)/documents/profiles/$(incoming().lastIssuedProfileId)) &&
+        existsAfter(/databases/$(database)/documents/profiles/$(incoming().lastIssuedProfileId)) &&
+        getAfter(/databases/$(database)/documents/profiles/$(incoming().lastIssuedProfileId)).data.eventId == eventId &&
+        getAfter(/databases/$(database)/documents/profiles/$(incoming().lastIssuedProfileId)).data.ownerId == request.auth.uid &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'generatedCount',
+          'lastIssuedProfileId',
+          'updatedAt'
+        ]);
+    }
+
+    // Connection health check document (read-only ping)
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    match /profiles/{profileId} {
+      // Anyone scanning a QR/NFC link (?id=UID-8492) can fetch that exact profile
+      allow get: if isValidId(profileId);
+
+      // Authenticated owners can list their own cards; Event organizers can list passes issued for their events
+      allow list: if isSignedIn() && (
+        existing().ownerId == request.auth.uid ||
+        (('eventOwnerId' in existing()) && existing().eventOwnerId == request.auth.uid)
+      );
+
+      // Authenticated users can create their own card; event-linked cards atomically verify quota via getAfter
+      allow create: if isSignedIn() &&
+        isValidId(profileId) &&
+        isValidProfile(incoming(), profileId) &&
+        incoming().ownerId == request.auth.uid &&
+        (!('scanCount' in incoming()) || incoming().scanCount == 0) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isValidEventProfileCreate(incoming());
+
+      // Either the authenticated owner edits profile fields, OR a visitor atomically increments scanCount by +1
+      allow update: if isValidId(profileId) &&
+        isValidProfile(incoming(), profileId) &&
+        (isOwnerEditAction() || isScanIncrementAction());
+
+      // Owner can delete their own profile card by document ID
+      allow delete: if isValidId(profileId) &&
+        isAuthenticatedOwner(existing().ownerId);
+
+      match /protectedVault/{verifierId} {
+        // Public visitors can only fetch the vault doc if they supply the exact SHA-256 verifier derived from the 4-digit PIN
+        allow get: if isValidId(profileId) && isValidSha256Id(verifierId);
+
+        // Strictly only the card owner can list their vault entry (no get() calls in list rule)
+        allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+
+        allow create: if isSignedIn() &&
+          isValidId(profileId) &&
+          isValidSha256Id(verifierId) &&
+          isValidVault(incoming(), profileId) &&
+          incoming().ownerId == request.auth.uid &&
+          incoming().updatedAt == request.time &&
+          (
+            (exists(/databases/$(database)/documents/profiles/$(profileId)) &&
+              get(/databases/$(database)/documents/profiles/$(profileId)).data.ownerId == request.auth.uid) ||
+            (existsAfter(/databases/$(database)/documents/profiles/$(profileId)) &&
+              getAfter(/databases/$(database)/documents/profiles/$(profileId)).data.ownerId == request.auth.uid)
+          );
+
+        allow update: if isSignedIn() &&
+          isValidId(profileId) &&
+          isValidSha256Id(verifierId) &&
+          isValidVault(incoming(), profileId) &&
+          isAuthenticatedOwner(existing().ownerId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().profileId == existing().profileId &&
+          incoming().updatedAt == request.time;
+
+        allow delete: if isValidId(profileId) &&
+          isValidSha256Id(verifierId) &&
+          isAuthenticatedOwner(existing().ownerId);
+      }
+    }
+
+    match /events/{eventId} {
+      // Anyone visiting an event sub-generator link (?event=EVT-XXXX) can read that event's config & live quota
+      allow get: if isValidEventId(eventId);
+
+      // Organizers can list only their own events
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+
+      // Authenticated organizers can create events with generatedCount initialized to 0
+      allow create: if isSignedIn() &&
+        isValidEventId(eventId) &&
+        isValidEvent(incoming(), eventId) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().generatedCount == 0 &&
+        !('lastIssuedProfileId' in incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      // Either the organizer edits event settings/maxCards, OR a card transaction atomically claims +1 slot
+      allow update: if isValidEventId(eventId) &&
+        isValidEvent(incoming(), eventId) &&
+        (isEventOwnerUpdateAction() || isEventQuotaIncrementAction(eventId));
+
+      // Organizer can delete their own event
+      allow delete: if isValidEventId(eventId) &&
+        isAuthenticatedOwner(existing().ownerId);
+    }
+  }
+}
